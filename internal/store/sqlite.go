@@ -71,6 +71,7 @@ func Open(dbPath string) (*Store, error) {
 	}
 	// SQLite works cleanly and avoids SQLITE_BUSY locks with a single writer connection.
 	db.SetMaxOpenConns(1)
+	_, _ = db.Exec(`PRAGMA foreign_keys = ON`)
 
 	s := &Store{db: db, path: dbPath}
 	if err := s.initSchema(); err != nil {
@@ -162,11 +163,73 @@ func (s *Store) initSchema() error {
 			is_builtin INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS paper_orders (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			symbol TEXT NOT NULL,
+			side TEXT NOT NULL CHECK(side IN ('BUY', 'SELL', 'SHORT', 'COVER')),
+			order_type TEXT NOT NULL CHECK(order_type IN ('MARKET', 'LIMIT')),
+			quantity TEXT NOT NULL,
+			limit_price TEXT,
+			status TEXT NOT NULL,
+			filled_qty TEXT NOT NULL DEFAULT '0',
+			avg_fill_price TEXT,
+			strategy TEXT NOT NULL DEFAULT 'Manual',
+			fees TEXT NOT NULL DEFAULT '0',
+			realized_pnl TEXT NOT NULL DEFAULT '0',
+			notes TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS paper_order_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			order_id INTEGER NOT NULL REFERENCES paper_orders(id) ON DELETE CASCADE,
+			event_type TEXT NOT NULL,
+			message TEXT NOT NULL DEFAULT '',
+			price TEXT,
+			quantity TEXT,
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS paper_ledger (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			symbol TEXT NOT NULL DEFAULT '',
+			entry_type TEXT NOT NULL,
+			amount TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_paper_ledger_created ON paper_ledger(id DESC);`,
+		`CREATE TABLE IF NOT EXISTS monitor_layouts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL UNIQUE,
+			config_json TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS price_alerts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			symbol TEXT NOT NULL,
+			condition TEXT NOT NULL CHECK(condition IN ('ABOVE', 'BELOW')),
+			target_price TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'ARMED' CHECK(status IN ('ARMED', 'TRIGGERED', 'DISABLED')),
+			created_at TEXT NOT NULL,
+			triggered_at TEXT,
+			triggered_price TEXT
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_price_alerts_status ON price_alerts(status, id DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_paper_orders_status ON paper_orders(status, id DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_paper_order_events_order ON paper_order_events(order_id, id);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("init schema: %w", err)
 		}
+	}
+
+	if err := s.migratePaperOrders(); err != nil {
+		return fmt.Errorf("migrate paper orders: %w", err)
 	}
 
 	// Backward-compatible migration for v1 price_history tables lacking OHLCV columns.
@@ -1006,9 +1069,11 @@ func (s *Store) ListSnapshots(baseCurrency string) ([]domain.NetWorthSnapshot, e
 	return out, rows.Err()
 }
 
-
 func (s *Store) ResetPortfolioData() error {
 	for _, stmt := range []string{
+		`DELETE FROM paper_order_events`,
+		`DELETE FROM paper_ledger`,
+		`DELETE FROM paper_orders`,
 		`DELETE FROM holdings`,
 		`DELETE FROM accounts`,
 		`DELETE FROM net_worth_snapshots`,

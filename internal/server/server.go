@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,6 +41,9 @@ type Config struct {
 	Addr         string
 	Version      string
 	PollInterval time.Duration
+	WebDir       string
+	AgentBin     string
+	AgentDir     string
 }
 
 type Server struct {
@@ -55,6 +59,15 @@ type Server struct {
 	customUniverse  []domain.TickerMatch
 	inflightOHLCV   map[string]time.Time
 
+	newsMu     sync.Mutex
+	newsCache  map[string]newsCacheEntry
+	newsClient *http.Client
+
+	agentMu     sync.Mutex
+	agentActive map[string]struct{}
+
+	orderMu sync.Mutex
+
 	httpSrv *http.Server
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
@@ -65,7 +78,7 @@ func New(st *store.Store, provider market.Provider, cfg Config) *Server {
 		cfg.Addr = "127.0.0.1:7788"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.3.0"
+		cfg.Version = "0.4.0"
 	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 60 * time.Second
@@ -76,6 +89,11 @@ func New(st *store.Store, provider market.Provider, cfg Config) *Server {
 		cfg:           cfg,
 		listenAddr:    cfg.Addr,
 		inflightOHLCV: make(map[string]time.Time),
+		newsCache:     make(map[string]newsCacheEntry),
+		newsClient: &http.Client{
+			Timeout: 5 * time.Second,
+		},
+		agentActive: make(map[string]struct{}),
 	}
 }
 
@@ -142,6 +160,24 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/workspace", s.handleWorkspace)
+	mux.HandleFunc("GET /api/v1/news", s.handleNews)
+	mux.HandleFunc("GET /api/v1/stream", s.handleStream)
+	mux.HandleFunc("GET /api/v1/orders", s.handleListOrders)
+	mux.HandleFunc("POST /api/v1/orders", s.handleCreateOrder)
+	mux.HandleFunc("POST /api/v1/orders/{id}/cancel", s.handleCancelOrder)
+	mux.HandleFunc("POST /api/v1/orders/{id}/fill", s.handleFillOrder)
+	mux.HandleFunc("GET /api/v1/orders/export.csv", s.handleExportOrdersCSV)
+	mux.HandleFunc("GET /api/v1/monitor/layouts", s.handleListMonitorLayouts)
+	mux.HandleFunc("POST /api/v1/monitor/layouts", s.handleSaveMonitorLayout)
+	mux.HandleFunc("DELETE /api/v1/monitor/layouts/{id}", s.handleDeleteMonitorLayout)
+	mux.HandleFunc("GET /api/v1/alerts", s.handleListPriceAlerts)
+	mux.HandleFunc("POST /api/v1/alerts", s.handleCreatePriceAlert)
+	mux.HandleFunc("DELETE /api/v1/alerts/{id}", s.handleDeletePriceAlert)
+	mux.HandleFunc("POST /api/v1/alerts/{id}/rearm", s.handleRearmPriceAlert)
+	mux.HandleFunc("GET /api/v1/paper/ledger", s.handleListPaperLedger)
+	mux.HandleFunc("POST /api/v1/paper/dividends", s.handlePostPaperDividend)
+	mux.HandleFunc("GET /api/v1/agent/status", s.handleAgentStatus)
+	mux.HandleFunc("POST /api/v1/agent/chat", s.handleAgentChat)
 	mux.HandleFunc("POST /api/v1/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/settings", s.handleUpdateSettings)
 
@@ -163,7 +199,79 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/onboarding/demo", s.handleSeedDemo)
 	mux.HandleFunc("POST /api/v1/onboarding/reset", s.handleResetPortfolio)
 	mux.HandleFunc("POST /api/v1/export", s.handleExport)
-	return mux
+	mux.HandleFunc("GET /api/v1/export/risk.csv", s.handleExportRiskCSV)
+
+	apiHandler := withCORS(mux)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+			apiHandler.ServeHTTP(w, r)
+			return
+		}
+		if s.cfg.WebDir == "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			apiHandler.ServeHTTP(w, r)
+			return
+		}
+		s.serveWeb(w, r)
+	})
+	return withGzip(withSecurityHeaders(handler))
+}
+
+// withCORS keeps the Vite dev server able to call the daemon while refusing
+// arbitrary web origins. Same-origin production requests need no CORS headers.
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			w.Header().Add("Vary", "Origin")
+			if isLocalOrigin(origin) {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization")
+				w.Header().Set("Access-Control-Max-Age", "86400")
+			}
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isLocalOrigin(origin string) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Scheme == "" || parsed.Hostname() == "" {
+		return false
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "localhost" || host == "127.0.0.1" || host == "::1" || strings.HasSuffix(host, ".localhost")
+}
+
+// serveWeb serves the built React terminal from WebDir and falls back to
+// index.html so client-side workspaces survive a hard refresh.
+func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
+	root := s.cfg.WebDir
+	clean := filepath.Clean("/" + r.URL.Path)
+	target := filepath.Join(root, clean)
+	if info, err := os.Stat(target); err == nil && !info.IsDir() {
+		if strings.Contains(clean, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		http.ServeFile(w, r, target)
+		return
+	}
+	indexPath := filepath.Join(root, "index.html")
+	if _, err := os.Stat(indexPath); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, indexPath)
 }
 
 func (s *Server) backgroundLoop(ctx context.Context) {
@@ -224,6 +332,9 @@ func (s *Server) triggerAsyncSync(includeHistory bool, extraSymbols []string, hi
 		for sym := range wl {
 			quoteSyms = append(quoteSyms, sym)
 		}
+		if alertSymbols, _ := s.store.ListArmedAlertSymbols(); len(alertSymbols) > 0 {
+			quoteSyms = append(quoteSyms, alertSymbols...)
+		}
 		quoteSyms = append(quoteSyms, extraSymbols...)
 
 		quotes, err := s.provider.FetchQuotes(ctx, quoteSyms)
@@ -249,6 +360,9 @@ func (s *Server) triggerAsyncSync(includeHistory bool, extraSymbols []string, hi
 				}
 			}
 		}
+
+		s.fillWorkingOrders()
+		s.evaluatePriceAlerts(quotes)
 
 		if includeHistory {
 			seen := make(map[string]struct{})
@@ -445,6 +559,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	watchlist, _ := s.store.ListWatchlistMap()
 	strategies, _ := s.store.ListStrategies()
 	quotes, _ := s.store.GetQuotesMap()
+	priceAlerts, _ := s.store.ListPriceAlerts()
 
 	if len(accounts) > 0 && onboardedStr != "1" {
 		_ = s.store.SetSetting(store.SettingOnboarded, "1")
@@ -486,22 +601,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Market Pulse Tape
-	tape := make([]api.MarketTapeItem, 0, len(marketTapeSpecs))
-	for _, sp := range marketTapeSpecs {
-		item := api.MarketTapeItem{Symbol: sp.Symbol, Label: sp.Label}
-		if mq, ok := quotes[sp.Symbol]; ok && mq.Price.IsPositive() {
-			px, _ := mq.Price.Float64()
-			prev, _ := mq.PrevClose.Float64()
-			chg := 0.0
-			if prev > 0 {
-				chg = ((px / prev) - 1.0) * 100.0
-			}
-			item.Price = px
-			item.DayChangePct = chg
-			item.HasQuote = true
-		}
-		tape = append(tape, item)
-	}
+	tape := buildMarketTape(quotes)
 
 	// Build full universe items
 	universeItems := s.filteredUniverseItems(discoverCat, watchlist, holdings)
@@ -549,6 +649,14 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 
 	// Portfolio Risk Engine
 	riskMetrics := quant.ComputePortfolioRisk(globalSummary, ohlcvMap)
+	riskAnalytics := quant.ComputeRiskAnalytics(globalSummary, ohlcvMap)
+	riskAnalytics.FactorPnL = quant.ComputeFactorPnL(
+		riskAnalytics,
+		factorDayReturns(quotes),
+		globalSummary.DayChangePct.InexactFloat64(),
+		globalSummary.DayChangeBase.InexactFloat64(),
+		globalSummary.TotalNetWorth.InexactFloat64(),
+	)
 
 	// Screener rows + trigger lazy background warm-up for missing screener bars
 	var missing1Y []string
@@ -571,12 +679,21 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	var btResPtr *quant.BacktestResult
 	var btErrStr string
+	var quantSessPtr *quant.QuantSessionReport
 	if len(btBars) >= 5 {
 		res, err := quant.RunBacktest(btSymbol, btRange, activeStrat, btBars)
 		if err != nil {
 			btErrStr = err.Error()
 		} else {
 			btResPtr = &res
+			if q.Get("include_quant_session") == "1" {
+				filteredUniverse := make(map[string][]domain.OHLCVBar, len(ohlcvMap))
+				for sym, bars := range ohlcvMap {
+					filteredUniverse[sym] = filterBarsSince(bars, btMinDate)
+				}
+				sess := quant.RunQuantSession(btSymbol, btRange, activeStrat, btBars, btResPtr, filteredUniverse)
+				quantSessPtr = &sess
+			}
 		}
 	}
 
@@ -631,11 +748,14 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		GlobalHistory:     globalHist,
 		ScopedHistory:     scopedHist,
 		PortfolioRisk:     riskMetrics,
+		RiskAnalytics:     riskAnalytics,
 		HoldingSparklines: sparklines,
 		ScreenerRows:      screenerRows,
 		Backtest:          btResPtr,
 		BacktestErr:       btErrStr,
+		QuantSession:      quantSessPtr,
 		SecurityDetail:    &secDetail,
+		PriceAlerts:       s.alertResponses(priceAlerts, quotes),
 	})
 }
 
@@ -1040,7 +1160,7 @@ func (s *Server) seedBaselineMarketDataIfMissing(ctx context.Context) {
 		startPx := sd.price / (1.0 + sd.drift*1.4)
 		for i := 0; i < n; i++ {
 			prog := float64(i) / float64(n-1)
-			wave := math.Sin(float64(i)/9.5+float64(len(sd.sym))) * sd.vol + math.Cos(float64(i)/21.0)*sd.vol*0.8
+			wave := math.Sin(float64(i)/9.5+float64(len(sd.sym)))*sd.vol + math.Cos(float64(i)/21.0)*sd.vol*0.8
 			cls := math.Max(5.0, startPx+(sd.price-startPx)*prog+wave*(1.0-0.15*prog))
 			if i == n-1 {
 				cls = sd.price

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -19,9 +20,11 @@ import (
 )
 
 type Client struct {
-	baseURL    string
-	modeLabel  string
-	httpClient *http.Client
+	baseURL      string
+	modeLabel    string
+	isInMemory   bool
+	httpClient   *http.Client
+	streamClient *http.Client
 }
 
 func New(baseURL string) *Client {
@@ -37,6 +40,9 @@ func New(baseURL string) *Client {
 		modeLabel: strings.TrimPrefix(strings.TrimPrefix(clean, "http://"), "https://"),
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
+		},
+		streamClient: &http.Client{
+			Timeout: 0, // SSE stream stays open continuously
 		},
 	}
 }
@@ -58,8 +64,9 @@ func NewHandlerClient(handler http.Handler, label string) *Client {
 		label = "local-daemon"
 	}
 	return &Client{
-		baseURL:   "http://myrida.local",
-		modeLabel: label,
+		baseURL:    "http://myrida.local",
+		modeLabel:  label,
+		isInMemory: true,
 		httpClient: &http.Client{
 			Transport: handlerTransport{handler: handler},
 			Timeout:   10 * time.Second,
@@ -77,6 +84,50 @@ func (c *Client) ModeLabel() string {
 
 func (c *Client) SetModeLabel(label string) {
 	c.modeLabel = label
+}
+
+func (c *Client) SupportsSSE() bool {
+	return c != nil && !c.isInMemory && c.streamClient != nil
+}
+
+// StreamNextTick opens or reads from /api/v1/stream?once=1 or reads SSE frames over a persistent connection.
+// SubscribeSSE runs in a background goroutine and invokes onSnap on every "snapshot"/"tick" SSE frame.
+func (c *Client) SubscribeSSE(ctx context.Context, onSnap func(api.LiveSnapshot)) error {
+	if !c.SupportsSSE() {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/stream", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+
+	resp, err := c.streamClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("stream HTTP %d", resp.StatusCode)
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if raw == "" {
+			continue
+		}
+		var snap api.LiveSnapshot
+		if err := json.Unmarshal([]byte(raw), &snap); err == nil {
+			onSnap(snap)
+		}
+	}
+	return scanner.Err()
 }
 
 func (c *Client) Health(ctx context.Context) (api.HealthResponse, error) {
@@ -112,10 +163,92 @@ func (c *Client) GetWorkspace(ctx context.Context, q api.WorkspaceQuery) (api.Wo
 	if q.QuoteRange != "" {
 		params.Set("quote_range", string(q.QuoteRange))
 	}
+	if q.IncludeQuantSession {
+		params.Set("include_quant_session", "1")
+	}
 
 	var out api.WorkspaceResponse
 	err := c.doJSON(ctx, http.MethodGet, "/api/v1/workspace?"+params.Encode(), nil, &out)
 	return out, err
+}
+
+func (c *Client) GetNews(ctx context.Context, query string, symbols []string, limit int) (api.NewsResponse, error) {
+	params := url.Values{}
+	if strings.TrimSpace(query) != "" {
+		params.Set("q", strings.TrimSpace(query))
+	}
+	if len(symbols) > 0 {
+		params.Set("symbols", strings.Join(symbols, ","))
+	}
+	if limit > 0 {
+		params.Set("limit", strconv.Itoa(limit))
+	}
+	var out api.NewsResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/news?"+params.Encode(), nil, &out)
+	return out, err
+}
+
+func (c *Client) ListOrders(ctx context.Context, status string, limit int) ([]domain.PaperOrder, error) {
+	params := url.Values{}
+	if status != "" {
+		params.Set("status", status)
+	}
+	if limit > 0 {
+		params.Set("limit", strconv.Itoa(limit))
+	}
+	var out []domain.PaperOrder
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/orders?"+params.Encode(), nil, &out)
+	return out, err
+}
+
+func (c *Client) ListPriceAlerts(ctx context.Context) ([]api.PriceAlert, error) {
+	var out []api.PriceAlert
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/alerts", nil, &out)
+	return out, err
+}
+
+func (c *Client) CreatePriceAlert(ctx context.Context, req api.CreatePriceAlertRequest) (api.PriceAlert, error) {
+	var out api.PriceAlert
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/alerts", req, &out)
+	return out, err
+}
+
+func (c *Client) DeletePriceAlert(ctx context.Context, id int64) error {
+	return c.doJSON(ctx, http.MethodDelete, fmt.Sprintf("/api/v1/alerts/%d", id), nil, nil)
+}
+
+func (c *Client) RearmPriceAlert(ctx context.Context, id int64) (api.PriceAlert, error) {
+	var out api.PriceAlert
+	err := c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/alerts/%d/rearm", id), nil, &out)
+	return out, err
+}
+
+func (c *Client) CreateOrder(ctx context.Context, req api.CreatePaperOrderRequest) (domain.PaperOrder, error) {
+	var out domain.PaperOrder
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/orders", req, &out)
+	return out, err
+}
+
+func (c *Client) CancelOrder(ctx context.Context, id int64) (domain.PaperOrder, error) {
+	var out domain.PaperOrder
+	err := c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/orders/%d/cancel", id), nil, &out)
+	return out, err
+}
+
+func (c *Client) FillOrder(ctx context.Context, id int64) (domain.PaperOrder, error) {
+	var out domain.PaperOrder
+	err := c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/orders/%d/fill", id), nil, &out)
+	return out, err
+}
+
+func (c *Client) ListPaperLedger(ctx context.Context, limit int) ([]domain.PaperLedgerEntry, error) {
+	var out []domain.PaperLedgerEntry
+	err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/api/v1/paper/ledger?limit=%d", limit), nil, &out)
+	return out, err
+}
+
+func (c *Client) PostPaperDividend(ctx context.Context, req api.PostPaperDividendRequest) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/paper/dividends", req, nil)
 }
 
 func (c *Client) Refresh(ctx context.Context, req api.RefreshRequest) error {

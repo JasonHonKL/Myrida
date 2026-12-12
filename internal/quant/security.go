@@ -95,12 +95,15 @@ func BuildSecurityDeepDive(
 ) SecurityDeepDive {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	dd := SecurityDeepDive{
-		Symbol:      sym,
-		Name:        sym,
-		Currency:    "USD",
-		Watchlisted: watchlisted,
-		Range:       chartRange,
-		TrendRegime: "PENDING DATA",
+		Symbol:         sym,
+		Name:           sym,
+		Currency:       "USD",
+		Watchlisted:    watchlisted,
+		Range:          chartRange,
+		TrendRegime:    "PENDING DATA",
+		StrategyMatrix: []StrategyMatrixRow{},
+		ChartBars:      []domain.OHLCVBar{},
+		ChartSMA20:     []float64{},
 	}
 	for _, u := range domain.CuratedUniverse {
 		if strings.EqualFold(u.Symbol, sym) {

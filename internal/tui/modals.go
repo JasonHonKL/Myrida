@@ -30,6 +30,10 @@ const (
 	modalLotPicker
 	modalConfirmDelete
 	modalCurrency
+	modalPaperOrder
+	modalDividend
+	modalComposeMail
+	modalPriceAlert
 	modalHelp
 )
 
@@ -106,6 +110,14 @@ type modalState struct {
 
 	// Base currency modal
 	ccyIdx int
+
+	// Paper OMS Order Ticket
+	orderSideIdx int
+	orderTypeIdx int
+
+	// Price alert ticket
+	alertSymbol string
+	alertAbove  bool
 }
 
 func newTextInput(placeholder string, charLimit, width int, value string) textinput.Model {
@@ -296,11 +308,17 @@ func newStrategyEditorModal(st domain.QuantStrategy, isEdit bool) modalState {
 
 func newCommandPaletteModal() modalState {
 	cmds := []paletteCommand{
-		{id: "tab:1", title: "1 Overview — Executive Net Worth & Portfolio Risk (VaR/Beta)", category: "Workspace", shortcut: "1"},
-		{id: "tab:2", title: "2 Portfolio — Manage Bank & Broker Accounts & Holdings", category: "Workspace", shortcut: "2"},
-		{id: "tab:3", title: "3 Discover — Multi-Factor Quant Stock Recommendations", category: "Workspace", shortcut: "3"},
-		{id: "tab:4", title: "4 Quant Lab — Strategy DSL Writer & Walk-Forward Backtest", category: "Workspace", shortcut: "4"},
-		{id: "tab:5", title: "5 Quote <DES> — Bloomberg Security Deep-Dive & Candlesticks", category: "Workspace", shortcut: "5"},
+		{id: "tab:1", title: "1 Overview <OVW> — Executive Net Worth & Portfolio Risk", category: "Workspace", shortcut: "OVW"},
+		{id: "tab:2", title: "2 Portfolio <PORT> — Bank & Broker Accounts & Holdings", category: "Workspace", shortcut: "PORT"},
+		{id: "tab:3", title: "3 Discover <SCR> — Multi-Factor Quant Stock Recommendations", category: "Workspace", shortcut: "SCR"},
+		{id: "tab:4", title: "4 Quant Lab <LAB> — PSR, Monthly Grid, 5×5 Sweep & Cross-Section IC", category: "Workspace", shortcut: "LAB"},
+		{id: "tab:5", title: "5 Quote <DES> — Bloomberg Security Deep-Dive & Candlesticks", category: "Workspace", shortcut: "DES"},
+		{id: "tab:6", title: "6 News <TOP> — Live Bloomberg Ranked Market Wire & Reader", category: "Workspace", shortcut: "TOP"},
+		{id: "tab:7", title: "7 Desk Mail <MSG> — Morning Briefs, Risk Alerts & Memos", category: "Workspace", shortcut: "MSG"},
+		{id: "tab:8", title: "8 Risk Cockpit <RSK> — Covariance Attribution, Factors & Stress", category: "Workspace", shortcut: "RSK"},
+		{id: "tab:9", title: "9 Blotter <OMS> — Paper Order Execution & Dividend Ledger", category: "Workspace", shortcut: "OMS"},
+		{id: "act:order", title: "Stage New Paper Order Ticket (BUY / SELL / SHORT / COVER)", category: "OMS", shortcut: "o"},
+		{id: "act:mail", title: "Compose New Desk Mail / Research Memo", category: "Mail", shortcut: "MSG"},
 		{id: "act:demo", title: "★ Load Sample Demo Quant Portfolio (Instant Tour)", category: "Onboarding", shortcut: "D"},
 		{id: "act:welcome", title: "Open Welcome & Guided Onboarding Launchpad", category: "Onboarding", shortcut: "W"},
 		{id: "act:reset", title: "Clear / Reset All Portfolio Accounts & Demo Data", category: "Onboarding", shortcut: "RESET"},
@@ -317,10 +335,10 @@ func newCommandPaletteModal() modalState {
 		{id: "theme:nord", title: "Theme → Nordic Frost", category: "Theme", shortcut: "t"},
 		{id: "act:currency", title: "Change Base Currency (Live FX Conversion)", category: "Settings", shortcut: "c"},
 		{id: "act:privacy", title: "Toggle Stealth / Privacy Mode ($****)", category: "Settings", shortcut: "p"},
-		{id: "act:refresh", title: "Force Sync Market Quotes, FX & OHLCV Bars", category: "Market", shortcut: "r"},
+		{id: "act:refresh", title: "Force Sync Market Quotes, Wire & OHLCV Bars", category: "Market", shortcut: "r"},
 		{id: "act:help", title: "Show Keyboard & Mouse Shortcuts Reference", category: "Help", shortcut: "?"},
 	}
-	ti := newTextInput("Type ticker (e.g. NVDA, TSLA) or command (e.g. DEMO, EXPORT, THEME)...", 48, 58, "")
+	ti := newTextInput("Type ticker (NVDA, TSLA) or mnemonic (TOP, MSG, RSK, OMS, LAB, DEMO)...", 48, 60, "")
 	ti.Focus()
 	return modalState{
 		kind:            modalCommandPalette,
@@ -328,6 +346,88 @@ func newCommandPaletteModal() modalState {
 		paletteBase:     cmds,
 		paletteFiltered: cmds,
 		paletteIdx:      0,
+	}
+}
+
+var paperOrderSides = []domain.OrderSide{domain.OrderBuy, domain.OrderSell, domain.OrderShort, domain.OrderCover}
+var paperOrderTypes = []domain.OrderType{domain.OrderMarket, domain.OrderLimit}
+
+func newPaperOrderModal(brokers []domain.Account, preferredAcctID int64, prefillSym, stratName string) modalState {
+	bIdx := 0
+	for i, b := range brokers {
+		if b.ID == preferredAcctID {
+			bIdx = i
+			break
+		}
+	}
+	sym := strings.ToUpper(strings.TrimSpace(prefillSym))
+	inSym := newTextInput("e.g. NVDA, SPY, AAPL", 16, 38, sym)
+	inQty := newTextInput("e.g. 25 or 1.5", 16, 38, "10")
+	inLim := newTextInput("Required for LIMIT orders (e.g. 135.00)", 16, 38, "")
+	if stratName == "" {
+		stratName = "Manual"
+	}
+	inStrat := newTextInput("Strategy attribution tag", 38, 38, stratName)
+
+	startField := 3 // Symbol
+	if sym != "" {
+		startField = 4 // Jump directly to Quantity!
+		inQty.Focus()
+		inQty.CursorEnd()
+	} else {
+		inSym.Focus()
+	}
+
+	return modalState{
+		kind:         modalPaperOrder,
+		brokers:      brokers,
+		brokerIdx:    bIdx,
+		orderSideIdx: 0,
+		orderTypeIdx: 0,
+		fieldIdx:     startField, // 0=Broker, 1=Side, 2=Type, 3=Sym, 4=Qty, 5=LimitPx, 6=Strategy
+		inputs:       []textinput.Model{inSym, inQty, inLim, inStrat},
+	}
+}
+
+func newDividendModal(prefillSym string) modalState {
+	inSym := newTextInput("Ticker symbol (e.g. VOO, AAPL)", 16, 34, strings.ToUpper(strings.TrimSpace(prefillSym)))
+	inAmt := newTextInput("Cash dividend per share (e.g. 0.42)", 16, 34, "")
+	if inSym.Value() != "" {
+		inAmt.Focus()
+		return modalState{kind: modalDividend, fieldIdx: 1, inputs: []textinput.Model{inSym, inAmt}}
+	}
+	inSym.Focus()
+	return modalState{kind: modalDividend, fieldIdx: 0, inputs: []textinput.Model{inSym, inAmt}}
+}
+
+func newComposeMailModal() modalState {
+	inTo := newTextInput("Recipient desk (e.g. Risk Desk, Alpha Research)", 38, 52, "Quant Research Desk")
+	inSubj := newTextInput("Memo subject", 72, 52, "")
+	inBody := newTextInput("Thesis, trade rationale, or risk note...", 240, 52, "")
+	inSubj.Focus()
+	return modalState{
+		kind:     modalComposeMail,
+		fieldIdx: 1,
+		inputs:   []textinput.Model{inTo, inSubj, inBody},
+	}
+}
+
+// newPriceAlertModal builds a one-shot price alert ticket for the active quote.
+func newPriceAlertModal(symbol string, lastPrice float64) modalState {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	suggested := ""
+	if lastPrice > 0 {
+		suggested = decimal.NewFromFloat(lastPrice * 1.02).Round(2).StringFixed(2)
+	}
+	inTarget := newTextInput("Trigger price (e.g. 150.00)", 18, 34, suggested)
+	inNote := newTextInput("Optional thesis or reminder", 80, 52, "")
+	inTarget.Focus()
+	return modalState{
+		kind:        modalPriceAlert,
+		alertSymbol: sym,
+		alertAbove:  true,
+		fieldIdx:    1,
+		inputs:      []textinput.Model{inTarget, inNote},
 	}
 }
 
@@ -511,6 +611,18 @@ func (m *AppModel) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case modalStock:
 		return m.updateStockModal(msg)
+
+	case modalPaperOrder:
+		return m.updatePaperOrderModal(msg)
+
+	case modalDividend:
+		return m.updateDividendModal(msg)
+
+	case modalComposeMail:
+		return m.updateComposeMailModal(msg)
+
+	case modalPriceAlert:
+		return m.updatePriceAlertModal(msg)
 	}
 
 	return m, nil
@@ -624,6 +736,12 @@ func (m *AppModel) updateCommandPalette(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					shortcut: "BUY",
 				},
 				paletteCommand{
+					id:       "go:oms:" + tickerCandidate,
+					title:    fmt.Sprintf("%s <OMS> — Stage Paper Order Ticket on %s", tickerCandidate, tickerCandidate),
+					category: "Bloomberg <GO>",
+					shortcut: "OMS",
+				},
+				paletteCommand{
 					id:       "go:star:" + tickerCandidate,
 					title:    fmt.Sprintf("%s <★>   — Toggle %s in Watchlist", tickerCandidate, tickerCandidate),
 					category: "Bloomberg <GO>",
@@ -650,7 +768,9 @@ func isLikelyTicker(s string) bool {
 		return false
 	}
 	reserved := map[string]bool{
-		"THEME": true, "RESET": true, "EXPORT": true, "DEMO": true, "HELP": true, "CASH": true, "PORT": true, "RISK": true,
+		"THEME": true, "RESET": true, "EXPORT": true, "DEMO": true, "HELP": true,
+		"CASH": true, "PORT": true, "RISK": true, "TOP": true, "MSG": true,
+		"RSK": true, "OMS": true, "LAB": true, "DES": true, "OVW": true, "NEWS": true, "MAIL": true,
 	}
 	if reserved[s] {
 		return false
@@ -671,24 +791,34 @@ func (m *AppModel) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 		return m.jumpToBacktest(strings.TrimPrefix(id, "go:bt:"))
 	case strings.HasPrefix(id, "go:buy:"):
 		return m.openAddStockWithSymbol(strings.TrimPrefix(id, "go:buy:"))
+	case strings.HasPrefix(id, "go:oms:"):
+		return m.openPaperOrderWithSymbol(strings.TrimPrefix(id, "go:oms:"))
 	case strings.HasPrefix(id, "go:star:"):
 		sym := strings.TrimPrefix(id, "go:star:")
 		return m, m.toggleWatchlistCmd(sym, sym)
 	case id == "tab:1":
-		m.activeTab = tabOverview
-		return m, m.fetchWorkspaceCmd()
+		return m.activateTab(tabOverview)
 	case id == "tab:2":
-		m.activeTab = tabPortfolio
-		return m, m.fetchWorkspaceCmd()
+		return m.activateTab(tabPortfolio)
 	case id == "tab:3":
-		m.activeTab = tabDiscover
-		return m, m.fetchWorkspaceCmd()
+		return m.activateTab(tabDiscover)
 	case id == "tab:4":
-		m.activeTab = tabBacktest
-		return m, m.fetchWorkspaceCmd()
+		return m.activateTab(tabBacktest)
 	case id == "tab:5":
-		m.activeTab = tabQuote
-		return m, m.fetchWorkspaceCmd()
+		return m.activateTab(tabQuote)
+	case id == "tab:6":
+		return m.activateTab(tabNews)
+	case id == "tab:7":
+		return m.activateTab(tabInbox)
+	case id == "tab:8":
+		return m.activateTab(tabRisk)
+	case id == "tab:9":
+		return m.activateTab(tabBlotter)
+	case id == "act:order":
+		return m.openPaperOrderWithSymbol(m.currentContextSymbol())
+	case id == "act:mail":
+		m.activeTab = tabInbox
+		m.modal = newComposeMailModal()
 	case id == "act:demo":
 		return m, m.seedDemoCmd()
 	case id == "act:welcome":
@@ -1557,26 +1687,369 @@ func (m *AppModel) renderModal() string {
 		}
 		lines = append(lines, "", s.Muted.Render("←/→: Cycle Presets or Type Code  •  Enter: Apply  •  Esc: Cancel"))
 
+	case modalPaperOrder:
+		b := m.modal.brokers[m.modal.brokerIdx]
+		lines = append(lines, s.ModalTitle.Render("Stage Paper Execution Order Ticket (<OMS>)"), "")
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 0).Render("Broker Account (←/→)"))
+		lines = append(lines, s.Bold.Render(fmt.Sprintf("◂ %s (%s · Cash %s) ▸",
+			b.Name, b.Currency, domain.FormatMoney(b.CashBalance, b.Currency, m.privacy))), "")
+
+		var sidePills []string
+		for i, sd := range paperOrderSides {
+			if i == m.modal.orderSideIdx {
+				sidePills = append(sidePills, s.PillActive.Render(string(sd)))
+			} else {
+				sidePills = append(sidePills, s.PillInactive.Render(string(sd)))
+			}
+		}
+		var typePills []string
+		for i, tp := range paperOrderTypes {
+			if i == m.modal.orderTypeIdx {
+				typePills = append(typePills, s.PillActive.Render(string(tp)))
+			} else {
+				typePills = append(typePills, s.PillInactive.Render(string(tp)))
+			}
+		}
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 1).Render("Side (←/→)")+"   "+strings.Join(sidePills, " "))
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 2).Render("Type (←/→)")+"   "+strings.Join(typePills, " "), "")
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 3).Render("Symbol"), m.modal.inputs[0].View())
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 4).Render("Quantity"), m.modal.inputs[1].View())
+		if paperOrderTypes[m.modal.orderTypeIdx] == domain.OrderLimit {
+			lines = append(lines, labelStyle(m.modal.fieldIdx == 5).Render("Limit Price ($)"), m.modal.inputs[2].View())
+		}
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 6).Render("Strategy Attribution Tag"), m.modal.inputs[3].View())
+		if m.modal.errMsg != "" {
+			lines = append(lines, "", s.ErrorText.Render("⚠ "+m.modal.errMsg))
+		}
+		lines = append(lines, "", s.Muted.Render("Tab/↑↓: Next Field  •  Enter: Route Paper Ticket  •  Esc: Cancel"))
+
+	case modalDividend:
+		lines = append(lines, s.ModalTitle.Render("Credit Cash Dividend Across Open Positions"), "")
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 0).Render("Ticker Symbol"), m.modal.inputs[0].View(), "")
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 1).Render("Cash Dividend per Share"), m.modal.inputs[1].View())
+		if m.modal.errMsg != "" {
+			lines = append(lines, "", s.ErrorText.Render("⚠ "+m.modal.errMsg))
+		}
+		lines = append(lines, "", s.Muted.Render("Tab: Switch  •  Enter: Post to Broker Cash & Ledger  •  Esc: Cancel"))
+
+	case modalPriceAlert:
+		lines = append(lines, s.ModalTitle.Render("Price Alert — "+m.modal.alertSymbol), "")
+		condPills := []string{}
+		if m.modal.alertAbove {
+			condPills = append(condPills, s.PillActive.Render("ABOVE ▲"), s.PillInactive.Render("BELOW ▼"))
+		} else {
+			condPills = append(condPills, s.PillInactive.Render("ABOVE ▲"), s.PillActive.Render("BELOW ▼"))
+		}
+		last := "no live quote"
+		if m.ws.SecurityDetail != nil && m.ws.SecurityDetail.Symbol == m.modal.alertSymbol && m.ws.SecurityDetail.Price > 0 {
+			last = domain.FormatMoney(decimal.NewFromFloat(m.ws.SecurityDetail.Price), m.ws.SecurityDetail.Currency, m.privacy)
+		}
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 0).Render("Condition (←/→)")+"   "+strings.Join(condPills, " "), "")
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 1).Render("Target Price ("+m.ws.BaseCurrency+")"), m.modal.inputs[0].View())
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 2).Render("Note"), m.modal.inputs[1].View(), "")
+		lines = append(lines, s.Muted.Render("Last "+last+"  ·  Fires once when the level is reached; re-arm from the web Alert ticket."))
+		if m.modal.errMsg != "" {
+			lines = append(lines, "", s.ErrorText.Render("⚠ "+m.modal.errMsg))
+		}
+		lines = append(lines, "", s.Muted.Render("Tab/↑↓: Next Field  •  ←/→: Above/Below  •  Enter: Arm Alert  •  Esc: Cancel"))
+
+	case modalComposeMail:
+		lines = append(lines, s.ModalTitle.Render("Compose Desk Mail / Research Memo (<MSG>)"), "")
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 0).Render("To Desk"), m.modal.inputs[0].View())
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 1).Render("Subject"), m.modal.inputs[1].View())
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 2).Render("Memo Body"), m.modal.inputs[2].View())
+		if m.modal.errMsg != "" {
+			lines = append(lines, "", s.ErrorText.Render("⚠ "+m.modal.errMsg))
+		}
+		lines = append(lines, "", s.Muted.Render("Tab/↑↓: Next Field  •  Enter: Dispatch to SENT  •  Esc: Cancel"))
+
 	case modalHelp:
 		lines = append(lines,
-			s.ModalTitle.Render("Myrida Bloomberg Client-Server Workstation — Shortcuts"),
+			s.ModalTitle.Render("Myrida Renaissance & Bloomberg Workstation — Shortcuts"),
 			"",
-			s.SectionHeader.Render("Workspaces, Mouse & Bloomberg <GO> Omnibox"),
-			"  1 / 2 / 3 / 4 / 5  Overview (1) · Portfolio (2) · Discover (3) · Quant Lab (4) · Quote <DES> (5)",
-			"  / or : or Ctrl+K   Open Bloomberg <GO> Omnibox (type NVDA, TSLA, DEMO, RESET, EXPORT...)",
-			"  Mouse Click/Wheel  Click top workspace tabs 1..5  •  Scroll tables & trade ledgers",
-			"  D / E / t / p      Load Demo Tour (D)  •  Export CSV+JSON (E)  •  Switch Theme (t)  •  Privacy (p)",
+			s.SectionHeader.Render("9 Workspaces, Vim Navigation & Bloomberg <GO> Omnibox"),
+			"  1..9 / F1..F9      1 OVW · 2 PORT · 3 SCR · 4 LAB · 5 DES · 6 TOP · 7 MSG · 8 RSK · 9 OMS",
+			"  / or : or Ctrl+K   Bloomberg <GO> Omnibox (NVDA, TSLA, TOP, MSG, RSK, OMS, DEMO, EXPORT)",
+			"  j/k · g/G · ^D/^U  Smooth row cursor, jump Top/Bottom (g/G), half-page scroll, Mouse Wheel",
 			"",
-			s.SectionHeader.Render("Portfolio (Tab 2) & Quote <DES> (Tab 5)"),
-			"  a / u / s          Add Account (presets)  •  Quick Cash$ (u)  •  Add Stock (autocomplete)",
-			"  i or Enter         Inspect Security in Tab 5 Quote <DES> (Candlestick + Multi-Strategy Matrix)",
-			"  g                  In Quote <DES>: Toggle OHLC Candlesticks / Braille+SMA20 / Arc",
+			s.SectionHeader.Render("Renaissance Quant Lab (4) & Risk Cockpit (8)"),
+			"  v                  Cycle 4 Lab Sessions: Tearsheet+PSR → Monthly+MC → 5×5 Sweep → Cross-Section",
+			"  , / .  •  [ / ]    Cycle active Quant Strategy  •  Cycle 1Y / 2Y / 5Y backtest horizon",
+			"  n / e / E          Write New DSL Strategy (n)  •  Edit DSL (e)  •  Export CSV+JSON (E)",
 			"",
-			s.SectionHeader.Render("Discover Screener (Tab 3) & Quant Lab (Tab 4)"),
-			"  , / .  or  o       Cycle active Quant Strategy  •  Cycle Screener Sort order (o)",
-			"  b / n / e / x      Backtest selected stock (b)  •  +Write New DSL (n)  •  Edit (e)  •  Delete (x)",
+			s.SectionHeader.Render("News <TOP> (6), Desk Mail <MSG> (7) & Paper Blotter <OMS> (9)"),
+			"  h / l              Switch Wire Desks (TOP/MY BOOK/TECH/MACRO) or Mail Folders (TOP..SENT)",
+			"  o / F / x / V      Stage Paper Order (o)  •  Fill Open (F)  •  Cancel (x)  •  Dividend (V)",
+			"",
+			s.SectionHeader.Render("Quote <DES> (5) & Server-Side Price Alerts"),
+			"  !                  Arm an ABOVE/BELOW price alert for the active security",
+			"  [!] strip          Armed and triggered levels render under Portfolio Exposure; triggers raise a status line",
 		)
 	}
 
 	return s.ModalBox.Width(modalW).Render(strings.Join(lines, "\n"))
+}
+
+func (m *AppModel) updatePaperOrderModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	isLimit := paperOrderTypes[m.modal.orderTypeIdx] == domain.OrderLimit
+	focusInput := func() {
+		for i := range m.modal.inputs {
+			m.modal.inputs[i].Blur()
+		}
+		if idx := m.modal.fieldIdx - 3; idx >= 0 && idx < len(m.modal.inputs) {
+			m.modal.inputs[idx].Focus()
+		}
+	}
+
+	stepField := func(delta int) {
+		for i := 0; i < 8; i++ {
+			m.modal.fieldIdx = (m.modal.fieldIdx + delta + 7) % 7
+			if !isLimit && m.modal.fieldIdx == 5 {
+				continue
+			}
+			break
+		}
+		focusInput()
+	}
+
+	switch key {
+	case "tab", "down":
+		stepField(1)
+		return m, nil
+	case "shift+tab", "up":
+		stepField(-1)
+		return m, nil
+	case "left":
+		switch m.modal.fieldIdx {
+		case 0:
+			m.modal.brokerIdx = (m.modal.brokerIdx - 1 + len(m.modal.brokers)) % len(m.modal.brokers)
+			return m, nil
+		case 1:
+			m.modal.orderSideIdx = (m.modal.orderSideIdx - 1 + len(paperOrderSides)) % len(paperOrderSides)
+			return m, nil
+		case 2:
+			m.modal.orderTypeIdx = (m.modal.orderTypeIdx - 1 + len(paperOrderTypes)) % len(paperOrderTypes)
+			return m, nil
+		}
+	case "right", " ":
+		switch m.modal.fieldIdx {
+		case 0:
+			m.modal.brokerIdx = (m.modal.brokerIdx + 1) % len(m.modal.brokers)
+			return m, nil
+		case 1:
+			m.modal.orderSideIdx = (m.modal.orderSideIdx + 1) % len(paperOrderSides)
+			return m, nil
+		case 2:
+			m.modal.orderTypeIdx = (m.modal.orderTypeIdx + 1) % len(paperOrderTypes)
+			return m, nil
+		}
+	case "enter":
+		sym := strings.ToUpper(strings.TrimSpace(m.modal.inputs[0].Value()))
+		qtyRaw := strings.ReplaceAll(strings.TrimSpace(m.modal.inputs[1].Value()), ",", "")
+		limRaw := strings.ReplaceAll(strings.TrimSpace(m.modal.inputs[2].Value()), ",", "")
+		strat := strings.TrimSpace(m.modal.inputs[3].Value())
+
+		if sym == "" {
+			m.modal.errMsg = "Symbol is required"
+			return m, nil
+		}
+		qty, err := decimal.NewFromString(qtyRaw)
+		if err != nil || !qty.IsPositive() {
+			m.modal.errMsg = "Quantity must be greater than zero"
+			return m, nil
+		}
+		var limPtr *decimal.Decimal
+		if isLimit {
+			lp, err := decimal.NewFromString(limRaw)
+			if err != nil || !lp.IsPositive() {
+				m.modal.errMsg = "Limit price must be > 0 for LIMIT orders"
+				return m, nil
+			}
+			limPtr = &lp
+		}
+
+		req := api.CreatePaperOrderRequest{
+			AccountID:  m.modal.brokers[m.modal.brokerIdx].ID,
+			Symbol:     sym,
+			Side:       paperOrderSides[m.modal.orderSideIdx],
+			OrderType:  paperOrderTypes[m.modal.orderTypeIdx],
+			Quantity:   qty,
+			LimitPrice: limPtr,
+			Strategy:   strat,
+		}
+		m.modal = modalState{kind: modalNone}
+		m.activeTab = tabBlotter
+		return m, m.submitPaperOrderCmd(req)
+	}
+
+	if idx := m.modal.fieldIdx - 3; idx >= 0 && idx < len(m.modal.inputs) {
+		var cmd tea.Cmd
+		m.modal.inputs[idx], cmd = m.modal.inputs[idx].Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m *AppModel) updateDividendModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "tab", "down", "shift+tab", "up":
+		m.modal.fieldIdx = 1 - m.modal.fieldIdx
+		for i := range m.modal.inputs {
+			if i == m.modal.fieldIdx {
+				m.modal.inputs[i].Focus()
+			} else {
+				m.modal.inputs[i].Blur()
+			}
+		}
+		return m, nil
+	case "enter":
+		sym := strings.ToUpper(strings.TrimSpace(m.modal.inputs[0].Value()))
+		amt, err := decimal.NewFromString(strings.TrimSpace(m.modal.inputs[1].Value()))
+		if sym == "" || err != nil || !amt.IsPositive() {
+			m.modal.errMsg = "Enter a valid ticker and positive dividend per share"
+			return m, nil
+		}
+		m.modal = modalState{kind: modalNone}
+		return m, m.postDividendCmd(api.PostPaperDividendRequest{Symbol: sym, PerShare: amt})
+	}
+	var cmd tea.Cmd
+	m.modal.inputs[m.modal.fieldIdx], cmd = m.modal.inputs[m.modal.fieldIdx].Update(msg)
+	return m, cmd
+}
+
+func (m *AppModel) updatePriceAlertModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	focusField := func() {
+		for i := range m.modal.inputs {
+			if m.modal.fieldIdx == i+1 {
+				m.modal.inputs[i].Focus()
+			} else {
+				m.modal.inputs[i].Blur()
+			}
+		}
+	}
+
+	switch key {
+	case "tab", "down":
+		m.modal.fieldIdx = (m.modal.fieldIdx + 1) % 3
+		focusField()
+		return m, nil
+	case "shift+tab", "up":
+		m.modal.fieldIdx = (m.modal.fieldIdx + 2) % 3
+		focusField()
+		return m, nil
+	case "left", "right", " ":
+		if m.modal.fieldIdx == 0 {
+			m.modal.alertAbove = !m.modal.alertAbove
+			if sec := m.ws.SecurityDetail; sec != nil && sec.Price > 0 && strings.EqualFold(sec.Symbol, m.modal.alertSymbol) {
+				factor := 0.98
+				if m.modal.alertAbove {
+					factor = 1.02
+				}
+				suggested := decimal.NewFromFloat(sec.Price * factor).Round(2).StringFixed(2)
+				m.modal.inputs[0].SetValue(suggested)
+				m.modal.inputs[0].CursorEnd()
+			}
+			return m, nil
+		}
+	case "enter":
+		target, err := decimal.NewFromString(strings.ReplaceAll(strings.TrimSpace(m.modal.inputs[0].Value()), ",", ""))
+		if err != nil || !target.IsPositive() {
+			m.modal.errMsg = "Target price must be greater than zero"
+			return m, nil
+		}
+		condition := domain.AlertBelow
+		label := "below"
+		if m.modal.alertAbove {
+			condition = domain.AlertAbove
+			label = "above"
+		}
+		note := strings.TrimSpace(m.modal.inputs[1].Value())
+		sym := m.modal.alertSymbol
+		m.modal = modalState{kind: modalNone}
+		return m, m.mutateAndReloadCmd(
+			fmt.Sprintf("Price alert armed: %s %s %s (checked on every market sync)", sym, label, domain.FormatMoney(target, m.ws.BaseCurrency, m.privacy)),
+			func(ctx context.Context) error {
+				_, err := m.client.CreatePriceAlert(ctx, api.CreatePriceAlertRequest{
+					Symbol:    sym,
+					Condition: condition,
+					Target:    target,
+					Note:      note,
+				})
+				return err
+			},
+		)
+	}
+
+	if m.modal.fieldIdx == 0 {
+		return m, nil
+	}
+	idx := m.modal.fieldIdx - 1
+	var cmd tea.Cmd
+	m.modal.inputs[idx], cmd = m.modal.inputs[idx].Update(msg)
+	return m, cmd
+}
+
+func (m *AppModel) updateComposeMailModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "tab", "down":
+		m.modal.fieldIdx = (m.modal.fieldIdx + 1) % 3
+		for i := range m.modal.inputs {
+			if i == m.modal.fieldIdx {
+				m.modal.inputs[i].Focus()
+			} else {
+				m.modal.inputs[i].Blur()
+			}
+		}
+		return m, nil
+	case "shift+tab", "up":
+		m.modal.fieldIdx = (m.modal.fieldIdx + 2) % 3
+		for i := range m.modal.inputs {
+			if i == m.modal.fieldIdx {
+				m.modal.inputs[i].Focus()
+			} else {
+				m.modal.inputs[i].Blur()
+			}
+		}
+		return m, nil
+	case "enter":
+		to := strings.TrimSpace(m.modal.inputs[0].Value())
+		subj := strings.TrimSpace(m.modal.inputs[1].Value())
+		body := strings.TrimSpace(m.modal.inputs[2].Value())
+		if subj == "" {
+			m.modal.errMsg = "Subject is required"
+			return m, nil
+		}
+		if to == "" {
+			to = "Desk Journal"
+		}
+		if body == "" {
+			body = subj
+		}
+		id := fmt.Sprintf("sent-%d", time.Now().UnixNano())
+		m.sentMails = append([]deskMailItem{{
+			ID:        id,
+			Folder:    "SENT",
+			From:      "You → " + to,
+			Role:      "Desk Dispatch",
+			Subject:   subj,
+			Preview:   truncateWidth(body, 60),
+			Priority:  "NORMAL",
+			Timestamp: time.Now(),
+			Body:      []string{body},
+			Tags:      []string{"MEMO", "SENT"},
+		}}, m.sentMails...)
+		m.mailRead[id] = true
+		m.mailFolderIdx = 4 // SENT folder
+		m.mailCursor = 0
+		m.modal = modalState{kind: modalNone}
+		m.setStatus("Dispatched memo to SENT folder")
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.modal.inputs[m.modal.fieldIdx], cmd = m.modal.inputs[m.modal.fieldIdx].Update(msg)
+	return m, cmd
 }

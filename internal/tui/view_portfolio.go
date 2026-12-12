@@ -160,7 +160,7 @@ func (m *AppModel) renderAccountsPane(outerW, outerH int, focused bool) string {
 		visible = append(visible, "")
 	}
 
-	return boxStyle.Width(outerW - 2).Height(innerH).Render(strings.Join(visible[:innerH], "\n"))
+	return renderPaneBox(boxStyle, outerW, outerH, strings.Join(visible, "\n"))
 }
 
 func (m *AppModel) renderHoldingsPane(outerW, outerH int, focused bool) string {
@@ -205,7 +205,7 @@ func (m *AppModel) renderHoldingsPane(outerW, outerH int, focused bool) string {
 	}
 
 	cols := computeHoldingColumns(innerW, m.filterAccountID == 0)
-	colHdr := s.TableHeader.Width(innerW).Render(formatHoldingTableHeader(cols, m.weightMode))
+	colHdr := renderRowLine(s.TableHeader, formatHoldingTableHeader(cols, m.weightMode), innerW)
 	bodyRows := maxInt(1, innerH-3)
 
 	if len(sum.Holdings) == 0 && sum.ScopedCashBase.IsZero() {
@@ -218,7 +218,7 @@ func (m *AppModel) renderHoldingsPane(outerW, outerH int, focused bool) string {
 			),
 		)
 		content := lipgloss.JoinVertical(lipgloss.Left, topLine, colHdr, empty)
-		return boxStyle.Width(outerW - 2).Height(innerH).Render(content)
+		return renderPaneBox(boxStyle, outerW, outerH, content)
 	}
 
 	reserveCashRow := 0
@@ -256,7 +256,7 @@ func (m *AppModel) renderHoldingsPane(outerW, outerH int, focused bool) string {
 	}
 
 	content := lipgloss.JoinVertical(lipgloss.Left, topLine, colHdr, strings.Join(tableLines[:bodyRows], "\n"))
-	return boxStyle.Width(outerW - 2).Height(innerH).Render(content)
+	return renderPaneBox(boxStyle, outerW, outerH, content)
 }
 
 type holdingCols struct {
@@ -422,9 +422,9 @@ func (m *AppModel) formatHoldingRow(r domain.HoldingRow, c holdingCols, selected
 	joined := strings.Join(parts, " ")
 	if selected {
 		if paneFocused {
-			return m.styles.RowCursor.Width(width).Render(joined)
+			return renderRowLine(m.styles.RowCursor, joined, width)
 		}
-		return m.styles.RowSelected.Width(width).Render(joined)
+		return renderRowLine(m.styles.RowSelected, joined, width)
 	}
 	return joined
 }
@@ -456,5 +456,5 @@ func (m *AppModel) formatCashSummaryRow(c holdingCols, width int) string {
 		parts = append(parts, padLeft("—", c.dayW))
 	}
 	parts = append(parts, padLeft("—", c.plW))
-	return m.styles.Muted.Width(width).Render(strings.Join(parts, " "))
+	return renderRowLine(m.styles.Muted, strings.Join(parts, " "), width)
 }
