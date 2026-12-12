@@ -8,6 +8,7 @@ import type {
   DividendResult,
   PaperLedgerEntry,
   PaperOrder,
+  PriceAlert,
   QuantStrategy,
   ServerMonitorLayout,
   TickerMatch,
@@ -105,6 +106,35 @@ export function deleteMonitorLayout(id: number): Promise<{ status: string }> {
 
 export function listPaperOrders(signal?: AbortSignal): Promise<PaperOrder[]> {
   return request<PaperOrder[]>('/api/v1/orders?limit=100', { signal })
+}
+
+export function createPriceAlert(input: {
+  symbol: string
+  condition: 'ABOVE' | 'BELOW'
+  target: number
+  note?: string
+}): Promise<PriceAlert> {
+  return request<PriceAlert>('/api/v1/alerts', {
+    method: 'POST',
+    body: JSON.stringify({
+      symbol: input.symbol,
+      condition: input.condition,
+      target: input.target,
+      note: input.note ?? '',
+    }),
+  })
+}
+
+export function deletePriceAlert(id: number): Promise<{ status: string }> {
+  return request(`/api/v1/alerts/${id}`, { method: 'DELETE' })
+}
+
+export function rearmPriceAlert(id: number): Promise<PriceAlert> {
+  return request<PriceAlert>(`/api/v1/alerts/${id}/rearm`, { method: 'POST' })
+}
+
+export function listPriceAlerts(signal?: AbortSignal): Promise<PriceAlert[]> {
+  return request<PriceAlert[]>('/api/v1/alerts', { signal })
 }
 
 export function createPaperOrder(input: {

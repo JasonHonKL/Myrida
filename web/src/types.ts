@@ -215,6 +215,22 @@ export interface RiskAnalytics {
   factor_pnl: FactorPnLAttribution
 }
 
+export type AlertCondition = 'ABOVE' | 'BELOW'
+export type AlertStatus = 'ARMED' | 'TRIGGERED' | 'DISABLED'
+
+export interface PriceAlert {
+  id: number
+  symbol: string
+  condition: AlertCondition
+  target: Decimal
+  note: string
+  status: AlertStatus
+  created_at: string
+  triggered_at?: string | null
+  triggered_price?: Decimal | null
+  last_price?: Decimal | null
+}
+
 export interface MarketTapeItem {
   symbol: string
   label: string
@@ -436,6 +452,7 @@ export interface WorkspaceResponse {
   backtest: BacktestResult | null
   backtest_err: string
   security_detail: SecurityDeepDive | null
+  price_alerts: PriceAlert[]
 }
 
 export interface NewsItem {

@@ -10,7 +10,7 @@ import { dateLabel, money, num, pct, relativeTime, tone } from '../format'
 import { useLocalStorage } from '../hooks'
 import { computeMarketInternals } from '../marketInternals'
 import { useTerminal } from '../store'
-import type { LivePosition, LiveSnapshot, NewsItem, ServerMonitorLayout, TimeRange, ViewKey, WorkspaceParams, WorkspaceResponse } from '../types'
+import type { LivePosition, LiveSnapshot, NewsItem, PriceAlert, ServerMonitorLayout, TimeRange, ViewKey, WorkspaceParams, WorkspaceResponse } from '../types'
 
 type PanelID = 'positions' | 'risk' | 'chart' | 'news' | 'alerts' | 'factor' | 'orders' | 'internals'
 type Span = 4 | 6 | 8 | 12
@@ -32,6 +32,7 @@ interface MonitorAlert {
   title: string
   detail: string
   view: ViewKey
+  symbol?: string
 }
 
 const PANEL_META: { id: PanelID; title: string; description: string }[] = [
@@ -142,6 +143,41 @@ function buildAlerts(
   const fresh = data.screener_rows.filter((row) => row.SignalRank === 3)
   const lastSync = live?.last_sync_at ?? data.last_sync_at
   const stale = lastSync ? Date.now() - new Date(lastSync).getTime() > 10 * 60_000 : true
+
+  // User-defined price alerts lead the panel: triggered levels are urgent and
+  // armed levels show how close the tape is to the next trigger.
+  const userAlerts = data.price_alerts ?? []
+  for (const alert of userAlerts.filter((item) => item.status === 'TRIGGERED')) {
+    const firedPrice = alert.triggered_price ?? alert.last_price
+    alerts.push({
+      id: `user-alert-${alert.id}`,
+      severity: 'high',
+      title: `${alert.symbol} alert triggered`,
+      detail: `Crossed ${alert.condition.toLowerCase()} ${money(alert.target, { currency: data.base_currency })}${firedPrice ? ` at ${money(firedPrice, { currency: data.base_currency })}` : ''}${alert.note ? ` · ${alert.note}` : ''}`,
+      view: 'quote',
+      symbol: alert.symbol,
+    })
+  }
+  const armedAlerts = userAlerts
+    .filter((item) => item.status === 'ARMED')
+    .map((alert) => {
+      const last = num(alert.last_price)
+      const target = num(alert.target)
+      const distance = last > 0 && target > 0 ? Math.abs(((last - target) / target) * 100) : null
+      return { alert, last, distance }
+    })
+    .sort((a, b) => (a.distance ?? Number.POSITIVE_INFINITY) - (b.distance ?? Number.POSITIVE_INFINITY))
+    .slice(0, 2)
+  for (const { alert, last, distance } of armedAlerts) {
+    alerts.push({
+      id: `user-alert-${alert.id}`,
+      severity: 'low',
+      title: `${alert.symbol} ${alert.condition.toLowerCase()} ${money(alert.target, { currency: data.base_currency })}`,
+      detail: `${last > 0 ? `Last ${money(last, { currency: data.base_currency })}` : 'Awaiting quote'}${distance !== null ? ` · ${distance.toFixed(1)}% away` : ''}${alert.note ? ` · ${alert.note}` : ''}`,
+      view: 'quote',
+      symbol: alert.symbol,
+    })
+  }
 
   if (!streamConnected) {
     alerts.push({
@@ -603,7 +639,7 @@ function MonitorBody({
                   <EmptyState icon="check" title="No active alerts" body="Risk, signal and feed checks are inside tolerance." />
                 ) : (
                   alerts.map((alert) => (
-                    <button key={alert.id} type="button" className="monitor-alert" onClick={() => setView(alert.view)}>
+                    <button key={alert.id} type="button" className="monitor-alert" onClick={() => (alert.symbol ? openSymbol(alert.symbol) : setView(alert.view))}>
                       <span className={`alert-dot tone-${severityTone(alert.severity)}`} />
                       <span className="monitor-alert-copy">
                         <b>{alert.title}</b>

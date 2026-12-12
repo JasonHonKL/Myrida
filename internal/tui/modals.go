@@ -33,6 +33,7 @@ const (
 	modalPaperOrder
 	modalDividend
 	modalComposeMail
+	modalPriceAlert
 	modalHelp
 )
 
@@ -113,6 +114,10 @@ type modalState struct {
 	// Paper OMS Order Ticket
 	orderSideIdx int
 	orderTypeIdx int
+
+	// Price alert ticket
+	alertSymbol string
+	alertAbove  bool
 }
 
 func newTextInput(placeholder string, charLimit, width int, value string) textinput.Model {
@@ -407,6 +412,25 @@ func newComposeMailModal() modalState {
 	}
 }
 
+// newPriceAlertModal builds a one-shot price alert ticket for the active quote.
+func newPriceAlertModal(symbol string, lastPrice float64) modalState {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	suggested := ""
+	if lastPrice > 0 {
+		suggested = decimal.NewFromFloat(lastPrice * 1.02).Round(2).StringFixed(2)
+	}
+	inTarget := newTextInput("Trigger price (e.g. 150.00)", 18, 34, suggested)
+	inNote := newTextInput("Optional thesis or reminder", 80, 52, "")
+	inTarget.Focus()
+	return modalState{
+		kind:        modalPriceAlert,
+		alertSymbol: sym,
+		alertAbove:  true,
+		fieldIdx:    1,
+		inputs:      []textinput.Model{inTarget, inNote},
+	}
+}
+
 func newLotPickerModal(symbol, action string, lots []lotChoice) modalState {
 	return modalState{
 		kind:      modalLotPicker,
@@ -596,6 +620,9 @@ func (m *AppModel) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case modalComposeMail:
 		return m.updateComposeMailModal(msg)
+
+	case modalPriceAlert:
+		return m.updatePriceAlertModal(msg)
 	}
 
 	return m, nil
@@ -1705,6 +1732,27 @@ func (m *AppModel) renderModal() string {
 		}
 		lines = append(lines, "", s.Muted.Render("Tab: Switch  •  Enter: Post to Broker Cash & Ledger  •  Esc: Cancel"))
 
+	case modalPriceAlert:
+		lines = append(lines, s.ModalTitle.Render("Price Alert — "+m.modal.alertSymbol), "")
+		condPills := []string{}
+		if m.modal.alertAbove {
+			condPills = append(condPills, s.PillActive.Render("ABOVE ▲"), s.PillInactive.Render("BELOW ▼"))
+		} else {
+			condPills = append(condPills, s.PillInactive.Render("ABOVE ▲"), s.PillActive.Render("BELOW ▼"))
+		}
+		last := "no live quote"
+		if m.ws.SecurityDetail != nil && m.ws.SecurityDetail.Symbol == m.modal.alertSymbol && m.ws.SecurityDetail.Price > 0 {
+			last = domain.FormatMoney(decimal.NewFromFloat(m.ws.SecurityDetail.Price), m.ws.SecurityDetail.Currency, m.privacy)
+		}
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 0).Render("Condition (←/→)")+"   "+strings.Join(condPills, " "), "")
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 1).Render("Target Price ("+m.ws.BaseCurrency+")"), m.modal.inputs[0].View())
+		lines = append(lines, labelStyle(m.modal.fieldIdx == 2).Render("Note"), m.modal.inputs[1].View(), "")
+		lines = append(lines, s.Muted.Render("Last "+last+"  ·  Fires once when the level is reached; re-arm from the web Alert ticket."))
+		if m.modal.errMsg != "" {
+			lines = append(lines, "", s.ErrorText.Render("⚠ "+m.modal.errMsg))
+		}
+		lines = append(lines, "", s.Muted.Render("Tab/↑↓: Next Field  •  ←/→: Above/Below  •  Enter: Arm Alert  •  Esc: Cancel"))
+
 	case modalComposeMail:
 		lines = append(lines, s.ModalTitle.Render("Compose Desk Mail / Research Memo (<MSG>)"), "")
 		lines = append(lines, labelStyle(m.modal.fieldIdx == 0).Render("To Desk"), m.modal.inputs[0].View())
@@ -1732,12 +1780,15 @@ func (m *AppModel) renderModal() string {
 			s.SectionHeader.Render("News <TOP> (6), Desk Mail <MSG> (7) & Paper Blotter <OMS> (9)"),
 			"  h / l              Switch Wire Desks (TOP/MY BOOK/TECH/MACRO) or Mail Folders (TOP..SENT)",
 			"  o / F / x / V      Stage Paper Order (o)  •  Fill Open (F)  •  Cancel (x)  •  Dividend (V)",
+			"",
+			s.SectionHeader.Render("Quote <DES> (5) & Server-Side Price Alerts"),
+			"  !                  Arm an ABOVE/BELOW price alert for the active security",
+			"  [!] strip          Armed and triggered levels render under Portfolio Exposure; triggers raise a status line",
 		)
 	}
 
 	return s.ModalBox.Width(modalW).Render(strings.Join(lines, "\n"))
 }
-
 
 func (m *AppModel) updatePaperOrderModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
@@ -1865,6 +1916,79 @@ func (m *AppModel) updateDividendModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.modal.inputs[m.modal.fieldIdx], cmd = m.modal.inputs[m.modal.fieldIdx].Update(msg)
+	return m, cmd
+}
+
+func (m *AppModel) updatePriceAlertModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	focusField := func() {
+		for i := range m.modal.inputs {
+			if m.modal.fieldIdx == i+1 {
+				m.modal.inputs[i].Focus()
+			} else {
+				m.modal.inputs[i].Blur()
+			}
+		}
+	}
+
+	switch key {
+	case "tab", "down":
+		m.modal.fieldIdx = (m.modal.fieldIdx + 1) % 3
+		focusField()
+		return m, nil
+	case "shift+tab", "up":
+		m.modal.fieldIdx = (m.modal.fieldIdx + 2) % 3
+		focusField()
+		return m, nil
+	case "left", "right", " ":
+		if m.modal.fieldIdx == 0 {
+			m.modal.alertAbove = !m.modal.alertAbove
+			if sec := m.ws.SecurityDetail; sec != nil && sec.Price > 0 && strings.EqualFold(sec.Symbol, m.modal.alertSymbol) {
+				factor := 0.98
+				if m.modal.alertAbove {
+					factor = 1.02
+				}
+				suggested := decimal.NewFromFloat(sec.Price * factor).Round(2).StringFixed(2)
+				m.modal.inputs[0].SetValue(suggested)
+				m.modal.inputs[0].CursorEnd()
+			}
+			return m, nil
+		}
+	case "enter":
+		target, err := decimal.NewFromString(strings.ReplaceAll(strings.TrimSpace(m.modal.inputs[0].Value()), ",", ""))
+		if err != nil || !target.IsPositive() {
+			m.modal.errMsg = "Target price must be greater than zero"
+			return m, nil
+		}
+		condition := domain.AlertBelow
+		label := "below"
+		if m.modal.alertAbove {
+			condition = domain.AlertAbove
+			label = "above"
+		}
+		note := strings.TrimSpace(m.modal.inputs[1].Value())
+		sym := m.modal.alertSymbol
+		m.modal = modalState{kind: modalNone}
+		return m, m.mutateAndReloadCmd(
+			fmt.Sprintf("Price alert armed: %s %s %s (checked on every market sync)", sym, label, domain.FormatMoney(target, m.ws.BaseCurrency, m.privacy)),
+			func(ctx context.Context) error {
+				_, err := m.client.CreatePriceAlert(ctx, api.CreatePriceAlertRequest{
+					Symbol:    sym,
+					Condition: condition,
+					Target:    target,
+					Note:      note,
+				})
+				return err
+			},
+		)
+	}
+
+	if m.modal.fieldIdx == 0 {
+		return m, nil
+	}
+	idx := m.modal.fieldIdx - 1
+	var cmd tea.Cmd
+	m.modal.inputs[idx], cmd = m.modal.inputs[idx].Update(msg)
 	return m, cmd
 }
 

@@ -26,11 +26,11 @@ type MarketTapeItem struct {
 }
 
 type WorkspaceQuery struct {
-	FilterAccountID int64
-	TimeRange       domain.TimeRange
-	DiscoverCat     string
-	DiscoverSort    quant.SortField
-	StrategyID      int64
+	FilterAccountID     int64
+	TimeRange           domain.TimeRange
+	DiscoverCat         string
+	DiscoverSort        quant.SortField
+	StrategyID          int64
 	BtSymbol            string
 	BtRange             domain.TimeRange
 	QuoteSymbol         string
@@ -68,6 +68,7 @@ type WorkspaceResponse struct {
 	BacktestErr       string                          `json:"backtest_err"`
 	QuantSession      *quant.QuantSessionReport       `json:"quant_session,omitempty"`
 	SecurityDetail    *quant.SecurityDeepDive         `json:"security_detail"`
+	PriceAlerts       []PriceAlert                    `json:"price_alerts"`
 }
 
 type UpdateSettingsRequest struct {
@@ -175,6 +176,26 @@ type LiveSnapshot struct {
 	CashPct       float64          `json:"cash_pct"`
 	MarketTape    []MarketTapeItem `json:"market_tape"`
 	Positions     []LivePosition   `json:"positions"`
+}
+
+type PriceAlert struct {
+	ID             int64                 `json:"id"`
+	Symbol         string                `json:"symbol"`
+	Condition      domain.AlertCondition `json:"condition"`
+	Target         decimal.Decimal       `json:"target"`
+	Note           string                `json:"note"`
+	Status         domain.AlertStatus    `json:"status"`
+	CreatedAt      time.Time             `json:"created_at"`
+	TriggeredAt    *time.Time            `json:"triggered_at,omitempty"`
+	TriggeredPrice *decimal.Decimal      `json:"triggered_price,omitempty"`
+	LastPrice      *decimal.Decimal      `json:"last_price,omitempty"`
+}
+
+type CreatePriceAlertRequest struct {
+	Symbol    string                `json:"symbol"`
+	Condition domain.AlertCondition `json:"condition"`
+	Target    decimal.Decimal       `json:"target"`
+	Note      string                `json:"note"`
 }
 
 type SaveMonitorLayoutRequest struct {

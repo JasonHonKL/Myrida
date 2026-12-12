@@ -201,6 +201,28 @@ func (c *Client) ListOrders(ctx context.Context, status string, limit int) ([]do
 	return out, err
 }
 
+func (c *Client) ListPriceAlerts(ctx context.Context) ([]api.PriceAlert, error) {
+	var out []api.PriceAlert
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/alerts", nil, &out)
+	return out, err
+}
+
+func (c *Client) CreatePriceAlert(ctx context.Context, req api.CreatePriceAlertRequest) (api.PriceAlert, error) {
+	var out api.PriceAlert
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/alerts", req, &out)
+	return out, err
+}
+
+func (c *Client) DeletePriceAlert(ctx context.Context, id int64) error {
+	return c.doJSON(ctx, http.MethodDelete, fmt.Sprintf("/api/v1/alerts/%d", id), nil, nil)
+}
+
+func (c *Client) RearmPriceAlert(ctx context.Context, id int64) (api.PriceAlert, error) {
+	var out api.PriceAlert
+	err := c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/api/v1/alerts/%d/rearm", id), nil, &out)
+	return out, err
+}
+
 func (c *Client) CreateOrder(ctx context.Context, req api.CreatePaperOrderRequest) (domain.PaperOrder, error) {
 	var out domain.PaperOrder
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/orders", req, &out)

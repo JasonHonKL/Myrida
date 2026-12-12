@@ -537,6 +537,12 @@ func (m *AppModel) applyLiveSSESnapshot(snap api.LiveSnapshot) {
 }
 
 func (m *AppModel) applyWorkspaceResponse(ws api.WorkspaceResponse) {
+	previousTriggered := make(map[int64]bool, len(m.ws.PriceAlerts))
+	for _, alert := range m.ws.PriceAlerts {
+		if alert.Status == domain.AlertTriggered {
+			previousTriggered[alert.ID] = true
+		}
+	}
 	m.connErr = ""
 	// Preserve previously computed QuantSession if current tab didn't request a fresh one
 	if ws.QuantSession == nil && m.ws.QuantSession != nil && m.ws.QuantSession.Symbol == m.btSymbol {
@@ -556,6 +562,25 @@ func (m *AppModel) applyWorkspaceResponse(ws api.WorkspaceResponse) {
 	}
 	if ws.ChartStyle == "arc" || ws.ChartStyle == "braille" {
 		m.chartStyle = ws.ChartStyle
+	}
+
+	if m.initialSynced {
+		for _, alert := range ws.PriceAlerts {
+			if alert.Status != domain.AlertTriggered || previousTriggered[alert.ID] {
+				continue
+			}
+			condition := "above"
+			if alert.Condition == domain.AlertBelow {
+				condition = "below"
+			}
+			fired := ""
+			if alert.TriggeredPrice != nil {
+				fired = " @ " + domain.FormatMoney(*alert.TriggeredPrice, ws.BaseCurrency, m.privacy)
+			}
+			m.setStatus(fmt.Sprintf("🔔 PRICE ALERT · %s crossed %s %s%s",
+				alert.Symbol, condition, domain.FormatMoney(alert.Target, ws.BaseCurrency, m.privacy), fired))
+			break
+		}
 	}
 
 	if len(ws.Strategies) > 0 {
@@ -1239,6 +1264,13 @@ func (m *AppModel) handleQuoteKey(key string) (tea.Model, tea.Cmd) {
 		return m.openAddStockWithSymbol(m.quoteSymbol)
 	case "o":
 		return m.openPaperOrderWithSymbol(m.quoteSymbol)
+	case "!":
+		lastPrice := 0.0
+		if sec := m.ws.SecurityDetail; sec != nil && strings.EqualFold(sec.Symbol, m.quoteSymbol) {
+			lastPrice = sec.Price
+		}
+		m.modal = newPriceAlertModal(m.quoteSymbol, lastPrice)
+		return m, nil
 	case "w":
 		name := m.quoteSymbol
 		if m.ws.SecurityDetail != nil && m.ws.SecurityDetail.Name != "" {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/JasonHonKL/Myrida/internal/api"
 	"github.com/JasonHonKL/Myrida/internal/domain"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/shopspring/decimal"
@@ -113,7 +114,7 @@ func (m *AppModel) renderQuoteBanner(outerW int) string {
 		s.BadgeAccent.Render(modeLabel+" [g]"),
 	)
 
-	row2Right := s.Muted.Render("[f] Ticker  •  [s] Buy  •  [b] Backtest  •  [w] ★")
+	row2Right := s.Muted.Render("[f] Ticker  •  [s] Buy  •  [b] Backtest  •  [!] Alert  •  [w] ★")
 	row2Left := s.Secondary.Render(ohlcLine)
 
 	return renderPaneBox(s.PaneBlurred, outerW, 4, joinLR(row1Left, row1Right, innerW)+"\n"+joinLR(row2Left, row2Right, innerW))
@@ -337,8 +338,45 @@ func (m *AppModel) renderQuotePositionPane(outerW, outerH int) string {
 		s.KeyHint.Render("[s]")+" Add / Record Shares in Portfolio",
 		s.KeyHint.Render("[b]")+" Open Full Tearsheet in Quant Lab",
 		s.KeyHint.Render("[w]")+" Toggle Watchlist ★",
-		s.KeyHint.Render("[/]")+" Type Any Ticker <GO> in Omnibox",
+		s.KeyHint.Render("[!]")+" Arm Price Alert",
 	)
+
+	// User-defined price alerts for the active security, newest first.
+	var symbolAlerts []api.PriceAlert
+	for _, alert := range m.ws.PriceAlerts {
+		if strings.EqualFold(alert.Symbol, m.quoteSymbol) {
+			symbolAlerts = append(symbolAlerts, alert)
+		}
+	}
+	lines = append(lines, "", s.PaneTitleBlur.Render("Price Alerts"))
+	if len(symbolAlerts) == 0 {
+		lines = append(lines, s.Muted.Render("No alerts · [!] set a level"))
+	} else {
+		shown := 0
+		for _, alert := range symbolAlerts {
+			if shown >= 2 {
+				break
+			}
+			cond := "above"
+			if alert.Condition == domain.AlertBelow {
+				cond = "below"
+			}
+			target := domain.FormatMoney(alert.Target, m.ws.BaseCurrency, m.privacy)
+			if alert.Status == domain.AlertTriggered {
+				detail := "FIRED"
+				if alert.TriggeredPrice != nil {
+					detail = "FIRED @ " + domain.FormatMoney(*alert.TriggeredPrice, m.ws.BaseCurrency, m.privacy)
+				}
+				lines = append(lines, s.Negative.Render("● "+detail)+s.Muted.Render(" · "+cond+" "+target))
+			} else {
+				lines = append(lines, s.Positive.Render("○ ARMED")+s.Muted.Render(" · "+cond+" "+target))
+			}
+			shown++
+		}
+		if len(symbolAlerts) > shown {
+			lines = append(lines, s.Muted.Render(fmt.Sprintf("+%d more alert(s) in the web Alert ticket", len(symbolAlerts)-shown)))
+		}
+	}
 	_ = innerH
 	return renderPaneBox(s.PaneBlurred, outerW, outerH, strings.Join(lines, "\n"))
 }

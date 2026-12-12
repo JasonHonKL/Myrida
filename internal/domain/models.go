@@ -132,6 +132,36 @@ type WatchlistItem struct {
 	AddedAt time.Time
 }
 
+type AlertCondition string
+
+const (
+	AlertAbove AlertCondition = "ABOVE"
+	AlertBelow AlertCondition = "BELOW"
+)
+
+type AlertStatus string
+
+const (
+	AlertArmed     AlertStatus = "ARMED"
+	AlertTriggered AlertStatus = "TRIGGERED"
+	AlertDisabled  AlertStatus = "DISABLED"
+)
+
+// PriceAlert is a user-defined level alert. It is evaluated against the quote
+// cache on every market sync and fires once when the condition is met.
+// Triggered alerts stay visible until the user deletes or re-arms them.
+type PriceAlert struct {
+	ID             int64
+	Symbol         string
+	Condition      AlertCondition
+	Target         decimal.Decimal
+	Note           string
+	Status         AlertStatus
+	CreatedAt      time.Time
+	TriggeredAt    *time.Time
+	TriggeredPrice *decimal.Decimal
+}
+
 type QuantStrategy struct {
 	ID             int64
 	Name           string
@@ -179,8 +209,8 @@ type HoldingRow struct {
 	ValueBase       decimal.Decimal
 	DayChangeBase   decimal.Decimal
 	DayChangePct    decimal.Decimal
-	WeightNetWorth  decimal.Decimal // % of total net worth (cash + stocks)
-	WeightInvested  decimal.Decimal // % of invested stocks
+	WeightNetWorth  decimal.Decimal  // % of total net worth (cash + stocks)
+	WeightInvested  decimal.Decimal  // % of invested stocks
 	UnrealizedPL    *decimal.Decimal // in base currency
 	UnrealizedPLPct *decimal.Decimal
 }

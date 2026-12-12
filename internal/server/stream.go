@@ -42,6 +42,16 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !write("snapshot", s.liveSnapshot()) {
 		return
 	}
+	// Track alerts that already fired before this client connected; only new
+	// triggers are pushed as alert events.
+	seenAlerts := make(map[int64]bool)
+	if alerts, err := s.store.ListPriceAlerts(); err == nil {
+		for _, alert := range alerts {
+			if alert.Status == domain.AlertTriggered {
+				seenAlerts[alert.ID] = true
+			}
+		}
+	}
 	ticker := time.NewTicker(streamTickInterval)
 	defer ticker.Stop()
 	for {
@@ -51,6 +61,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		case <-ticker.C:
 			if !write("tick", s.liveSnapshot()) {
 				return
+			}
+			if fired := s.pendingTriggeredAlerts(seenAlerts); len(fired) > 0 {
+				if !write("alert", fired) {
+					return
+				}
 			}
 		}
 	}

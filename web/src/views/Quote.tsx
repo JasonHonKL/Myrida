@@ -8,6 +8,7 @@ import { Gauge, LineChart, ReturnLadder } from '../components/charts'
 import { Badge, EmptyState, Panel, Segmented } from '../components/ui'
 import { Icon } from '../components/Icons'
 import { AddHoldingDialog } from '../components/AddHoldingDialog'
+import { AlertDialog } from '../components/AlertDialog'
 import { mentionsTicker, money, num, pct, relativeTime, tone, trendTone, volume } from '../format'
 
 const RANGES = [
@@ -24,6 +25,7 @@ export function Quote() {
   const [showSuggestions, setShowSuggestions] = useState(false)
   const [chartStyle, setChartStyle] = useState<'candles' | 'line'>('candles')
   const [addOpen, setAddOpen] = useState(false)
+  const [alertOpen, setAlertOpen] = useState(false)
   const debounced = useDebouncedValue(symbolInput, 220)
 
   useEffect(() => {
@@ -56,6 +58,8 @@ export function Quote() {
 
   const currency = detail.currency || data.base_currency
   const watched = detail.watchlisted || Boolean(data.watchlist[detail.symbol])
+  const symbolAlerts = (data.price_alerts ?? []).filter((alert) => alert.symbol === detail.symbol)
+  const triggeredAlerts = symbolAlerts.filter((alert) => alert.status === 'TRIGGERED').length
   const ranges = useMemo(
     () => [
       { label: '5D', value: detail.ret_5d, available: true },
@@ -233,6 +237,9 @@ export function Quote() {
           <button type="button" className={`button ${watched ? 'starred' : ''}`} onClick={() => void toggleWatch(detail.symbol, detail.name)}>
             <Icon name={watched ? 'star-filled' : 'star'} size={15} /> {watched ? 'Watched' : 'Watch'}
           </button>
+          <button type="button" className={`button ${triggeredAlerts > 0 ? 'alert-triggered' : ''}`} onClick={() => setAlertOpen(true)}>
+            <Icon name="alert" size={15} /> Alert{symbolAlerts.length > 0 ? ` ${symbolAlerts.length}` : ''}
+          </button>
           <button type="button" className="button" onClick={() => setAddOpen(true)} disabled={data.accounts.length === 0}>
             <Icon name="plus" size={15} /> Position
           </button>
@@ -407,6 +414,13 @@ export function Quote() {
         accounts={data.accounts}
         defaultAccountId={data.accounts[0]?.ID ?? 0}
         defaultSymbol={detail.symbol}
+      />
+      <AlertDialog
+        open={alertOpen}
+        onClose={() => setAlertOpen(false)}
+        symbol={detail.symbol}
+        currentPrice={detail.price}
+        currency={currency}
       />
     </div>
   )

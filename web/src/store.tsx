@@ -10,10 +10,12 @@ import {
   type ReactNode,
 } from 'react'
 import * as api from './api'
+import { money, num } from './format'
 import type {
   HealthResponse,
   LiveSnapshot,
   NewsItem,
+  PriceAlert,
   TimeRange,
   ViewKey,
   WorkspaceParams,
@@ -328,13 +330,33 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     source.onerror = () => setStreamConnected(false)
     source.addEventListener('snapshot', handle)
     source.addEventListener('tick', handle)
+    const handleAlert = (event: Event) => {
+      try {
+        const alerts = JSON.parse((event as MessageEvent).data) as PriceAlert[]
+        if (!Array.isArray(alerts) || alerts.length === 0) return
+        for (const alert of alerts) {
+          const target = num(alert.target)
+          const last = num(alert.triggered_price ?? alert.last_price)
+          const currency = health.base_currency
+          notify(
+            `ALERT · ${alert.symbol} ${alert.condition === 'ABOVE' ? 'crossed above' : 'crossed below'} ${money(target, { currency })}${last > 0 ? ` · last ${money(last, { currency })}` : ''}`,
+            'success',
+          )
+        }
+        setReloadTick((value) => value + 1)
+      } catch {
+        /* ignore malformed alert frame */
+      }
+    }
+    source.addEventListener('alert', handleAlert)
     return () => {
       source.removeEventListener('snapshot', handle)
       source.removeEventListener('tick', handle)
+      source.removeEventListener('alert', handleAlert)
       source.close()
       setStreamConnected(false)
     }
-  }, [health, serverBase])
+  }, [health, serverBase, notify])
 
   // Keep the address bar in sync; view changes become history entries,
   // filter changes replace the current entry.

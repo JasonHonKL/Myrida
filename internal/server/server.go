@@ -170,6 +170,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/monitor/layouts", s.handleListMonitorLayouts)
 	mux.HandleFunc("POST /api/v1/monitor/layouts", s.handleSaveMonitorLayout)
 	mux.HandleFunc("DELETE /api/v1/monitor/layouts/{id}", s.handleDeleteMonitorLayout)
+	mux.HandleFunc("GET /api/v1/alerts", s.handleListPriceAlerts)
+	mux.HandleFunc("POST /api/v1/alerts", s.handleCreatePriceAlert)
+	mux.HandleFunc("DELETE /api/v1/alerts/{id}", s.handleDeletePriceAlert)
+	mux.HandleFunc("POST /api/v1/alerts/{id}/rearm", s.handleRearmPriceAlert)
 	mux.HandleFunc("GET /api/v1/paper/ledger", s.handleListPaperLedger)
 	mux.HandleFunc("POST /api/v1/paper/dividends", s.handlePostPaperDividend)
 	mux.HandleFunc("GET /api/v1/agent/status", s.handleAgentStatus)
@@ -328,6 +332,9 @@ func (s *Server) triggerAsyncSync(includeHistory bool, extraSymbols []string, hi
 		for sym := range wl {
 			quoteSyms = append(quoteSyms, sym)
 		}
+		if alertSymbols, _ := s.store.ListArmedAlertSymbols(); len(alertSymbols) > 0 {
+			quoteSyms = append(quoteSyms, alertSymbols...)
+		}
 		quoteSyms = append(quoteSyms, extraSymbols...)
 
 		quotes, err := s.provider.FetchQuotes(ctx, quoteSyms)
@@ -355,6 +362,7 @@ func (s *Server) triggerAsyncSync(includeHistory bool, extraSymbols []string, hi
 		}
 
 		s.fillWorkingOrders()
+		s.evaluatePriceAlerts(quotes)
 
 		if includeHistory {
 			seen := make(map[string]struct{})
@@ -551,6 +559,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	watchlist, _ := s.store.ListWatchlistMap()
 	strategies, _ := s.store.ListStrategies()
 	quotes, _ := s.store.GetQuotesMap()
+	priceAlerts, _ := s.store.ListPriceAlerts()
 
 	if len(accounts) > 0 && onboardedStr != "1" {
 		_ = s.store.SetSetting(store.SettingOnboarded, "1")
@@ -746,6 +755,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		BacktestErr:       btErrStr,
 		QuantSession:      quantSessPtr,
 		SecurityDetail:    &secDetail,
+		PriceAlerts:       s.alertResponses(priceAlerts, quotes),
 	})
 }
 

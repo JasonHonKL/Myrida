@@ -20,6 +20,7 @@ The TUI is no longer the only surface. `web/` contains a full browser terminal w
 - **Risk Cockpit (`9`)**: a Renaissance-style 252-day ex-ante risk workspace. Position-level marginal risk contribution, risk-budget dollars, per-asset vol/beta/correlation, OLS factor exposure (SPY/QQQ/TLT/GLD/IWM), 5 linear factor stress scenarios, pairwise correlation heatmap, worst-session tail table, liquidity/ADV days, risk effective-N and market internals (breadth, % above 20/50D, RSI, dispersion, average 1M).
 - **Tiled Monitor (`F10`)**: a saved-layout monitor with positions, risk pulse, chart, alerts, news, factor P&L, **paper order blotter** and market internals. Panel visibility and 4/6/8/12-column spans are configurable; layouts are named and persisted in localStorage. A server-sent event feed streams live tape/positions/net-worth snapshots every five seconds without re-rendering on unchanged heartbeats.
 - **Paper order blotter**: server-persisted SQLite orders with a full ticket (`MARKET`/`LIMIT`, buy/sell, account, quantity, limit, notes), validation, `OPEN / FILLED / CANCELLED / REJECTED` states, immediate marketable fills, working-limit auto-fill on quote updates, manual fill/cancel, immutable audit events (`CREATED / WORKING / FILLED / CANCELLED / REJECTED`), cash/holding mutation on fills, and CSV export including the audit trail.
+- **Price alerts**: user-defined `ABOVE` / `BELOW` levels persisted in SQLite, evaluated on every market sync and immediately when the ticket is armed. Armed symbols are added to the background quote universe, triggered levels push an SSE `alert` event with a toast, and alerts stay visible until re-armed or deleted. The `<DES>` Alert ticket shows last price, distance to trigger, notes and trigger history; the Monitor alerts panel leads with triggered and nearest-armed levels. The TUI Quote workspace arms alerts with `!` and renders armed/triggered levels under Portfolio Exposure.
 - **Factor P&L & CSV**: the day’s return is decomposed by long-horizon factor betas × today’s factor returns, with an explicit idiosyncratic residual. `GET /api/v1/export/risk.csv` downloads the complete risk report (attribution, factor exposure, factor P&L, stress, tail sessions).
 - **Terminal chrome**: `F1`–`F10` function navigation, a bottom status line with link/stream state, workspace latency, sync time, position count, account scope and UTC clock, plus deep-linked hash routes and a route-aware browser history.
 - **Impeccable pass**: installed the Impeccable design skill, ran its detector against the changed UI, and fixed every finding (no bounce easing, no decorative grid field, no side-tab stripe). Detector output is clean.
@@ -41,11 +42,13 @@ cd web && npm run dev
 
 The daemon serves the built SPA at `/` when `--web` points at `web/dist`; API routes stay under `/api/v1/*`. CORS is enabled for local dev tooling. The TUI and web client share the same SQLite database and REST API.
 
-**Keyboard**: `1`–`7` switch workspaces, `/` or `⌘K` opens `<GO>`, `R` refreshes, `⌘↵` in the palette opens a backtest instead of `<DES>`.
+**Keyboard**: `1`–`7` switch workspaces, `/` or `⌘K` opens `<GO>`, `R` refreshes, `⌘↵` in the palette opens a backtest instead of `<DES>`, and `!` arms a price alert in the TUI Quote workspace.
 
-**Live stream**: `GET /api/v1/stream` emits `snapshot` and `tick` SSE events with tape, positions, net worth and day P&L; it is intentionally excluded from gzip.
+**Live stream**: `GET /api/v1/stream` emits `snapshot`, `tick` and `alert` SSE events with tape, positions, net worth and day P&L; it is intentionally excluded from gzip.
 
 **Paper orders**: `GET /api/v1/orders`, `POST /api/v1/orders`, `POST /api/v1/orders/{id}/fill`, `POST /api/v1/orders/{id}/cancel`, and `GET /api/v1/orders/export.csv`. Orders and audit events live in SQLite and survive server restarts. Fills update the local account cash and holdings; the ticket defaults to a BROKER account.
+
+**Price alerts**: `GET /api/v1/alerts`, `POST /api/v1/alerts` with `{symbol, condition: "ABOVE"|"BELOW", target, note}`, `DELETE /api/v1/alerts/{id}`, and `POST /api/v1/alerts/{id}/rearm`. Alerts are stored in `price_alerts`, armed alert symbols join the background quote sync, and `GET /api/v1/workspace` returns `price_alerts` enriched with `last_price`. The trigger check is covered by `internal/store/alerts_test.go` and `internal/server/alerts_test.go`.
 
 **Risk analytics**: the workspace response now includes `risk_analytics` (attribution, factor betas, correlation matrix, stress scenarios, tail days, factor P&L). The math lives in `internal/quant/analytics.go` and is covered by `internal/quant/analytics_test.go`.
 

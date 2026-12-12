@@ -207,6 +207,18 @@ func (s *Store) initSchema() error {
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS price_alerts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			symbol TEXT NOT NULL,
+			condition TEXT NOT NULL CHECK(condition IN ('ABOVE', 'BELOW')),
+			target_price TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'ARMED' CHECK(status IN ('ARMED', 'TRIGGERED', 'DISABLED')),
+			created_at TEXT NOT NULL,
+			triggered_at TEXT,
+			triggered_price TEXT
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_price_alerts_status ON price_alerts(status, id DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_paper_orders_status ON paper_orders(status, id DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_paper_order_events_order ON paper_order_events(order_id, id);`,
 	}
