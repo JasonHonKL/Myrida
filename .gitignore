@@ -1,0 +1,13 @@
+# Binaries
+/myrida
+/myrida-server
+/bin/
+/dist/
+
+# Local SQLite databases & exports
+*.db
+*.db-shm
+*.db-wal
+
+# OS / Editor
+.DS_Store
