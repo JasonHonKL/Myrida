@@ -1,6 +1,57 @@
 # Myrida
 
-A local-first, **Client–Server Bloomberg-Style Personal Portfolio & Quant Strategy Workstation** for the terminal, built in **Go** with **Bubble Tea**, **ntcharts**, **shopspring/decimal**, and **SQLite**.
+A local-first, **Client–Server Bloomberg-Style Personal Portfolio & Quant Strategy Workstation** for the terminal, built in **Go** with **Bubble Tea**, **ntcharts**, **shopspring/decimal**, and **SQLite** — plus a **React + TypeScript web terminal** that talks to the same REST daemon.
+
+---
+
+## Web Terminal (React + TypeScript)
+
+The TUI is no longer the only surface. `web/` contains a full browser terminal with the pieces the TUI was missing: a ranked **TOP news wire**, **DESK MAIL / MSG**, smoother charts, mouse-first tables, and keyboard-fast navigation.
+
+- **Stack**: React 19, TypeScript, Vite, hand-built SVG charts (no chart dependency), CSS-variable themes.
+- **Workspaces**: Overview, Portfolio, Discover, Quant Lab, Quote `<DES>`, **News TOP**, **Desk Mail MSG**.
+- **News**: server-side aggregation from **CNBC, MarketWatch, Google News** with quality filtering, ticker tagging, caching, and a `TOP` ranking by source quality + recency.
+- **Desk Mail**: generated live from the book, risk engine, strategy signals and wire — plus local compose drafts. It is not a real SMTP client and never sends mail.
+- **Smoothness**: 45s silent workspace sync, stale-frame-safe rendering, ticker tape, command palette, optimistic actions, toasts, responsive tablet/mobile bottom nav.
+- **Speed**: route-level code splitting with hover/focus prefetch, a canvas candlestick renderer (2 canvases instead of ~1,000 SVG nodes), deferred table filtering, gzip on every text/JSON/asset response, and an enforced bundle budget (`npm run budget`).
+- **Deep links & history**: hash routes such as `#/quote/NVDA?range=1Y`, `#/quant?symbol=TSLA&range=2Y&strategy=1`, `#/discover?cat=AI%20%26%20Semis`; refresh and browser back/forward preserve the workspace.
+- **Hardened & accessible**: WCAG AA muted palette (Lighthouse accessibility 100), keyboard-inspectable canvas charts, skip link, reduced-motion mode, CSP/XFO/nosniff/referrer/permissions headers, local-only CORS, and a valid `robots.txt`.
+- **Desk Agent (`8`)**: a streaming research workspace backed by the **local OpenCode CLI** in **plan / read-only** mode. Myrida supplies the live book, risk, strategy, screener and wire context; OpenCode owns tools, permissions, session history and compaction. Session IDs persist, tool calls render as activity chips, and answers stream over SSE. The agent cannot edit files or place orders. Attached context is sent to the model provider configured in OpenCode.
+- **Risk Cockpit (`9`)**: a Renaissance-style 252-day ex-ante risk workspace. Position-level marginal risk contribution, risk-budget dollars, per-asset vol/beta/correlation, OLS factor exposure (SPY/QQQ/TLT/GLD/IWM), 5 linear factor stress scenarios, pairwise correlation heatmap, worst-session tail table, liquidity/ADV days, risk effective-N and market internals (breadth, % above 20/50D, RSI, dispersion, average 1M).
+- **Tiled Monitor (`F10`)**: a saved-layout monitor with positions, risk pulse, chart, alerts, news, factor P&L, **paper order blotter** and market internals. Panel visibility and 4/6/8/12-column spans are configurable; layouts are named and persisted in localStorage. A server-sent event feed streams live tape/positions/net-worth snapshots every five seconds without re-rendering on unchanged heartbeats.
+- **Paper order blotter**: server-persisted SQLite orders with a full ticket (`MARKET`/`LIMIT`, buy/sell, account, quantity, limit, notes), validation, `OPEN / FILLED / CANCELLED / REJECTED` states, immediate marketable fills, working-limit auto-fill on quote updates, manual fill/cancel, immutable audit events (`CREATED / WORKING / FILLED / CANCELLED / REJECTED`), cash/holding mutation on fills, and CSV export including the audit trail.
+- **Factor P&L & CSV**: the day’s return is decomposed by long-horizon factor betas × today’s factor returns, with an explicit idiosyncratic residual. `GET /api/v1/export/risk.csv` downloads the complete risk report (attribution, factor exposure, factor P&L, stress, tail sessions).
+- **Terminal chrome**: `F1`–`F10` function navigation, a bottom status line with link/stream state, workspace latency, sync time, position count, account scope and UTC clock, plus deep-linked hash routes and a route-aware browser history.
+- **Impeccable pass**: installed the Impeccable design skill, ran its detector against the changed UI, and fixed every finding (no bounce easing, no decorative grid field, no side-tab stripe). Detector output is clean.
+- **Themes**: Bloomberg Amber, Tokyo Night, Matrix Green, Nordic Ice, Rosé Pine (synced back to server settings).
+
+```bash
+# Production / single-origin (recommended)
+cd web && npm install && npm run build   # also enforces the gzip bundle budget
+cd ..
+go build -o myrida-server ./cmd/myrida-server
+./myrida-server --web web/dist
+# open http://127.0.0.1:7788
+
+# Dev mode (Vite HMR, proxies /api to 127.0.0.1:7788)
+./myrida-server --addr 127.0.0.1:7788 &
+cd web && npm run dev
+# open http://127.0.0.1:5173
+```
+
+The daemon serves the built SPA at `/` when `--web` points at `web/dist`; API routes stay under `/api/v1/*`. CORS is enabled for local dev tooling. The TUI and web client share the same SQLite database and REST API.
+
+**Keyboard**: `1`–`7` switch workspaces, `/` or `⌘K` opens `<GO>`, `R` refreshes, `⌘↵` in the palette opens a backtest instead of `<DES>`.
+
+**Live stream**: `GET /api/v1/stream` emits `snapshot` and `tick` SSE events with tape, positions, net worth and day P&L; it is intentionally excluded from gzip.
+
+**Paper orders**: `GET /api/v1/orders`, `POST /api/v1/orders`, `POST /api/v1/orders/{id}/fill`, `POST /api/v1/orders/{id}/cancel`, and `GET /api/v1/orders/export.csv`. Orders and audit events live in SQLite and survive server restarts. Fills update the local account cash and holdings; the ticket defaults to a BROKER account.
+
+**Risk analytics**: the workspace response now includes `risk_analytics` (attribution, factor betas, correlation matrix, stress scenarios, tail days, factor P&L). The math lives in `internal/quant/analytics.go` and is covered by `internal/quant/analytics_test.go`.
+
+**Agent API**: `GET /api/v1/agent/status` reports OpenCode availability. `POST /api/v1/agent/chat` takes `{session_id, message}` and streams OpenCode JSON events as SSE. The server runs `opencode run --format json --agent plan --session <id>`; it never shells out through a string, and sessions are serialized.
+
+**News API**: `GET /api/v1/news?symbols=NVDA,SPY&limit=60&q=` returns the cached, filtered wire. See `internal/server/news.go`.
 
 ---
 

@@ -14,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -22,14 +23,34 @@ const (
 	tabDiscover  = 2
 	tabBacktest  = 3
 	tabQuote     = 4
+	tabNews      = 5
+	tabInbox     = 6
+	tabRisk      = 7
+	tabBlotter   = 8
+	totalTabs    = 9
 )
 
 type pollTickMsg time.Time
 
+type sseLiveMsg api.LiveSnapshot
+
 type workspaceLoadedMsg struct {
-	ws        api.WorkspaceResponse
-	err       error
+	seq        uint64
+	isMutation bool
+	ws         api.WorkspaceResponse
+	err        error
 	statusNote string
+}
+
+type newsLoadedMsg struct {
+	resp api.NewsResponse
+	err  error
+}
+
+type blotterLoadedMsg struct {
+	orders []domain.PaperOrder
+	ledger []domain.PaperLedgerEntry
+	err    error
 }
 
 type strategySavedMsg struct {
@@ -58,23 +79,28 @@ type AppModel struct {
 	client *client.Client
 	ws     api.WorkspaceResponse
 
+	sseCh        chan api.LiveSnapshot
+	sseConnected bool
+	reqSeq       uint64
+	appliedSeq   uint64
+
 	themeID string
 	styles  Styles
 
 	width  int
 	height int
 
-	activeTab        int
-	portfolioFocus   int
-	weightMode       string
-	chartStyle       string
-	quoteChartMode   string // "candle" | "braille" | "arc"
-	privacy          bool
-	timeRange        domain.TimeRange
-	filterAccountID  int64
-	initialSynced    bool
-	onboardingShown  bool
-	tabRegions       []tabHitRegion
+	activeTab       int
+	portfolioFocus  int
+	weightMode      string
+	chartStyle      string
+	quoteChartMode  string // "candle" | "braille" | "arc"
+	privacy         bool
+	timeRange       domain.TimeRange
+	filterAccountID int64
+	initialSynced   bool
+	onboardingShown bool
+	tabRegions      []tabHitRegion
 
 	accountItems  []accountNavItem
 	accountCursor int
@@ -88,15 +114,47 @@ type AppModel struct {
 	discoverCursor  int
 	discoverScroll  int
 
+	// Renaissance Quant Lab state
+	quantModeIdx  int // 0=Tearsheet, 1=Monthly&MC, 2=5x5ParamSweep, 3=CrossSection
 	strategyIdx   int
 	strategyID    int64
 	btSymbol      string
 	btRange       domain.TimeRange
 	btTradeCursor int
 	btTradeScroll int
+	csCursor      int
+	csScroll      int
 
+	// Quote <DES> state
 	quoteSymbol string
 	quoteRange  domain.TimeRange
+
+	// News <TOP> state
+	newsItems   []api.NewsItem
+	newsFetched bool
+	newsLoading bool
+	newsTabIdx  int
+	newsCursor  int
+	newsScroll  int
+
+	// Desk Mail <MSG> state
+	mailFolderIdx int
+	mailCursor    int
+	mailScroll    int
+	mailRead      map[string]bool
+	sentMails     []deskMailItem
+
+	// Risk Cockpit <RSK> state
+	riskSortIdx int
+	riskCursor  int
+	riskScroll  int
+
+	// Paper Blotter <OMS> state
+	paperOrders    []domain.PaperOrder
+	paperLedger    []domain.PaperLedgerEntry
+	blotterFetched bool
+	orderCursor    int
+	orderScroll    int
 
 	connErr   string
 	statusMsg string
@@ -108,62 +166,112 @@ type AppModel struct {
 func NewAppModel(cl *client.Client) *AppModel {
 	m := &AppModel{
 		client:         cl,
-		themeID:        "tokyo_night",
-		styles:         NewStyles("tokyo_night"),
-		width:          128,
+		sseCh:          make(chan api.LiveSnapshot, 8),
+		themeID:        "bloomberg",
+		styles:         NewStyles("bloomberg"),
+		width:          132,
 		height:         38,
 		activeTab:      tabOverview,
 		portfolioFocus: portFocusHoldings,
 		weightMode:     "net_worth",
 		chartStyle:     "braille",
-		quoteChartMode: "candle", // Default Tab 5 Quote <DES> to Bloomberg OHLC Candlesticks!
+		quoteChartMode: "candle",
 		timeRange:      domain.Range1M,
 		btSymbol:       "NVDA",
 		btRange:        domain.Range1Y,
 		quoteSymbol:    "NVDA",
 		quoteRange:     domain.Range1Y,
+		mailRead:       make(map[string]bool),
 		ws: api.WorkspaceResponse{
 			BaseCurrency: "USD",
 			Watchlist:    make(map[string]domain.WatchlistItem),
 		},
 	}
 
-	// Fast initial synchronous fetch (< 5ms on local server) so frame 0 renders complete state immediately.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if ws, err := cl.GetWorkspace(ctx, m.buildQuery()); err == nil {
-		m.applyWorkspaceResponse(ws)
+	// Only hydrate synchronously for zero-latency in-memory test handlers;
+	// over real TCP sockets, Init() loads asynchronously so frame 0 renders in <1ms!
+	if cl != nil && !cl.SupportsSSE() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if ws, err := cl.GetWorkspace(ctx, m.buildQuery()); err == nil {
+			m.applyWorkspaceResponse(ws)
+		}
 	}
 	return m
 }
 
 func (m *AppModel) Init() tea.Cmd {
-	return tea.Batch(m.fetchWorkspaceCmd(), m.schedulePollCmd())
+	cmds := []tea.Cmd{
+		m.fetchWorkspaceCmd(),
+		m.fetchNewsCmd(false),
+		m.fetchBlotterCmd(),
+		m.schedulePollCmd(),
+	}
+	if m.client != nil && m.client.SupportsSSE() {
+		m.startSSEBackgroundLoop()
+		cmds = append(cmds, m.waitForSSECmd())
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *AppModel) startSSEBackgroundLoop() {
+	cl := m.client
+	ch := m.sseCh
+	go func() {
+		for {
+			ctx, cancel := context.WithCancel(context.Background())
+			_ = cl.SubscribeSSE(ctx, func(snap api.LiveSnapshot) {
+				select {
+				case ch <- snap:
+				default:
+				}
+			})
+			cancel()
+			time.Sleep(3 * time.Second)
+		}
+	}()
+}
+
+func (m *AppModel) waitForSSECmd() tea.Cmd {
+	ch := m.sseCh
+	return func() tea.Msg {
+		snap, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return sseLiveMsg(snap)
+	}
 }
 
 func (m *AppModel) schedulePollCmd() tea.Cmd {
-	interval := 6 * time.Second
+	interval := 8 * time.Second
 	if m.ws.Refreshing {
-		interval = 900 * time.Millisecond
+		interval = 1100 * time.Millisecond
 	}
 	return tea.Tick(interval, func(t time.Time) tea.Msg {
 		return pollTickMsg(t)
 	})
 }
 
+func (m *AppModel) nextSeq() uint64 {
+	m.reqSeq++
+	return m.reqSeq
+}
+
 func (m *AppModel) buildQuery() api.WorkspaceQuery {
 	cat := domain.UniverseCategories[clampInt(m.discoverCatIdx, 0, len(domain.UniverseCategories)-1)]
 	sortBy := quant.AllSortFields[clampInt(m.discoverSortIdx, 0, len(quant.AllSortFields)-1)]
 	return api.WorkspaceQuery{
-		FilterAccountID: m.filterAccountID,
-		TimeRange:       m.timeRange,
-		DiscoverCat:     cat,
-		DiscoverSort:    sortBy,
-		StrategyID:      m.strategyID,
-		BtSymbol:        m.btSymbol,
-		BtRange:         m.btRange,
-		QuoteSymbol:     m.quoteSymbol,
-		QuoteRange:      m.quoteRange,
+		FilterAccountID:     m.filterAccountID,
+		TimeRange:           m.timeRange,
+		DiscoverCat:         cat,
+		DiscoverSort:        sortBy,
+		StrategyID:          m.strategyID,
+		BtSymbol:            m.btSymbol,
+		BtRange:             m.btRange,
+		QuoteSymbol:         m.quoteSymbol,
+		QuoteRange:          m.quoteRange,
+		IncludeQuantSession: m.activeTab == tabBacktest,
 	}
 }
 
@@ -173,11 +281,56 @@ func (m *AppModel) fetchWorkspaceCmd() tea.Cmd {
 	}
 	cl := m.client
 	q := m.buildQuery()
+	seq := m.nextSeq()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		ws, err := cl.GetWorkspace(ctx, q)
-		return workspaceLoadedMsg{ws: ws, err: err}
+		return workspaceLoadedMsg{seq: seq, ws: ws, err: err}
+	}
+}
+
+func (m *AppModel) fetchNewsCmd(force bool) tea.Cmd {
+	if m.client == nil || (m.newsLoading && !force) {
+		return nil
+	}
+	m.newsLoading = true
+	cl := m.client
+	var syms []string
+	for _, h := range m.ws.GlobalSummary.Holdings {
+		syms = append(syms, h.Symbol)
+		if len(syms) >= 5 {
+			break
+		}
+	}
+	for sym := range m.ws.Watchlist {
+		if len(syms) >= 8 {
+			break
+		}
+		syms = append(syms, sym)
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		resp, err := cl.GetNews(ctx, "", syms, 50)
+		return newsLoadedMsg{resp: resp, err: err}
+	}
+}
+
+func (m *AppModel) fetchBlotterCmd() tea.Cmd {
+	if m.client == nil {
+		return nil
+	}
+	cl := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		orders, err1 := cl.ListOrders(ctx, "", 80)
+		ledger, err2 := cl.ListPaperLedger(ctx, 50)
+		if err1 != nil {
+			return blotterLoadedMsg{err: err1}
+		}
+		return blotterLoadedMsg{orders: orders, ledger: ledger, err: err2}
 	}
 }
 
@@ -187,15 +340,41 @@ func (m *AppModel) mutateAndReloadCmd(successMsg string, fn func(ctx context.Con
 	}
 	cl := m.client
 	q := m.buildQuery()
+	seq := m.nextSeq()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := fn(ctx); err != nil {
-			return workspaceLoadedMsg{err: err}
+			return workspaceLoadedMsg{seq: seq, isMutation: true, err: err}
 		}
 		ws, err := cl.GetWorkspace(ctx, q)
-		return workspaceLoadedMsg{ws: ws, err: err, statusNote: successMsg}
+		return workspaceLoadedMsg{seq: seq, isMutation: true, ws: ws, err: err, statusNote: successMsg}
 	}
+}
+
+func (m *AppModel) submitPaperOrderCmd(req api.CreatePaperOrderRequest) tea.Cmd {
+	return tea.Batch(
+		m.mutateAndReloadCmd(
+			fmt.Sprintf("Routed %s %s %s %s paper ticket", req.OrderType, req.Side, req.Quantity.String(), req.Symbol),
+			func(ctx context.Context) error {
+				_, err := m.client.CreateOrder(ctx, req)
+				return err
+			},
+		),
+		m.fetchBlotterCmd(),
+	)
+}
+
+func (m *AppModel) postDividendCmd(req api.PostPaperDividendRequest) tea.Cmd {
+	return tea.Batch(
+		m.mutateAndReloadCmd(
+			fmt.Sprintf("Credited $%s/sh cash dividend on %s", req.PerShare.String(), req.Symbol),
+			func(ctx context.Context) error {
+				return m.client.PostPaperDividend(ctx, req)
+			},
+		),
+		m.fetchBlotterCmd(),
+	)
 }
 
 func (m *AppModel) markOnboardedCmd() tea.Cmd {
@@ -206,17 +385,21 @@ func (m *AppModel) markOnboardedCmd() tea.Cmd {
 }
 
 func (m *AppModel) seedDemoCmd() tea.Cmd {
-	return m.mutateAndReloadCmd(
-		"★ Loaded Sample Quant Portfolio (4 accounts, 6 equities, 1Y OHLCV & risk metrics)",
-		func(ctx context.Context) error {
-			return m.client.SeedDemoPortfolio(ctx)
-		},
+	return tea.Batch(
+		m.mutateAndReloadCmd(
+			"★ Loaded Sample Quant Portfolio (4 accounts, 6 equities, 1Y OHLCV & risk desk)",
+			func(ctx context.Context) error {
+				return m.client.SeedDemoPortfolio(ctx)
+			},
+		),
+		m.fetchBlotterCmd(),
 	)
 }
 
 func (m *AppModel) saveStrategyCmd(st domain.QuantStrategy) tea.Cmd {
 	cl := m.client
 	q := m.buildQuery()
+	q.IncludeQuantSession = true
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -277,8 +460,7 @@ func (m *AppModel) ensureTickerCmd(symbol, name string) tea.Cmd {
 }
 
 func (m *AppModel) forceServerRefreshCmd() tea.Cmd {
-	var extra []string
-	extra = append(extra, m.btSymbol, m.quoteSymbol)
+	extra := []string{m.btSymbol, m.quoteSymbol}
 	if m.activeTab == tabDiscover {
 		for _, r := range m.ws.ScreenerRows {
 			extra = append(extra, r.Symbol)
@@ -290,15 +472,19 @@ func (m *AppModel) forceServerRefreshCmd() tea.Cmd {
 	} else if m.activeTab == tabQuote && (m.quoteRange == domain.Range2Y || m.quoteRange == domain.Range5Y) {
 		tr = m.quoteRange
 	}
-	return m.mutateAndReloadCmd(
-		"Queued background market quote, FX, and OHLCV sync on server...",
-		func(ctx context.Context) error {
-			return m.client.Refresh(ctx, api.RefreshRequest{
-				IncludeHistory: true,
-				ExtraSymbols:   extra,
-				HistoryRange:   tr,
-			})
-		},
+	return tea.Batch(
+		m.mutateAndReloadCmd(
+			"Syncing live market quotes, RSS news wire, FX & OHLCV bars...",
+			func(ctx context.Context) error {
+				return m.client.Refresh(ctx, api.RefreshRequest{
+					IncludeHistory: true,
+					ExtraSymbols:   extra,
+					HistoryRange:   tr,
+				})
+			},
+		),
+		m.fetchNewsCmd(true),
+		m.fetchBlotterCmd(),
 	)
 }
 
@@ -315,8 +501,47 @@ func (m *AppModel) applyThemeCmd(themeID string) tea.Cmd {
 	)
 }
 
+// activateTab switches workspace instantaneously (0ms local paint) and triggers lazy background data only if missing.
+func (m *AppModel) activateTab(tab int) (tea.Model, tea.Cmd) {
+	m.activeTab = (tab + totalTabs) % totalTabs
+	switch m.activeTab {
+	case tabBacktest:
+		if m.ws.QuantSession == nil || m.ws.QuantSession.Symbol != m.btSymbol {
+			return m, m.fetchWorkspaceCmd()
+		}
+	case tabNews:
+		if !m.newsFetched {
+			return m, m.fetchNewsCmd(false)
+		}
+	case tabBlotter:
+		return m, m.fetchBlotterCmd()
+	}
+	return m, nil
+}
+
+func (m *AppModel) applyLiveSSESnapshot(snap api.LiveSnapshot) {
+	m.sseConnected = true
+	m.connErr = ""
+	m.ws.Refreshing = snap.Refreshing
+	if snap.LastSyncAt != nil {
+		m.ws.LastSyncAt = snap.LastSyncAt
+	}
+	if len(snap.MarketTape) > 0 {
+		m.ws.MarketTape = snap.MarketTape
+	}
+	if m.initialSynced && snap.BaseCurrency == m.ws.BaseCurrency && snap.NetWorth > 0 {
+		m.ws.GlobalSummary.TotalNetWorth = decimal.NewFromFloat(snap.NetWorth)
+		m.ws.GlobalSummary.DayChangeBase = decimal.NewFromFloat(snap.DayChangeBase)
+		m.ws.GlobalSummary.DayChangePct = decimal.NewFromFloat(snap.DayChangePct)
+	}
+}
+
 func (m *AppModel) applyWorkspaceResponse(ws api.WorkspaceResponse) {
 	m.connErr = ""
+	// Preserve previously computed QuantSession if current tab didn't request a fresh one
+	if ws.QuantSession == nil && m.ws.QuantSession != nil && m.ws.QuantSession.Symbol == m.btSymbol {
+		ws.QuantSession = m.ws.QuantSession
+	}
 	m.ws = ws
 	if ws.Watchlist == nil {
 		m.ws.Watchlist = make(map[string]domain.WatchlistItem)
@@ -333,7 +558,6 @@ func (m *AppModel) applyWorkspaceResponse(ws api.WorkspaceResponse) {
 		m.chartStyle = ws.ChartStyle
 	}
 
-	// Sync strategies selection
 	if len(ws.Strategies) > 0 {
 		foundIdx := -1
 		for i, st := range ws.Strategies {
@@ -350,7 +574,6 @@ func (m *AppModel) applyWorkspaceResponse(ws api.WorkspaceResponse) {
 		m.strategyID = ws.Strategies[m.strategyIdx].ID
 	}
 
-	// Build account sidebar items
 	items := []accountNavItem{{accountID: 0}}
 	for i := range ws.GlobalSummary.Accounts {
 		if ws.GlobalSummary.Accounts[i].Account.Type == domain.AccountBank {
@@ -381,7 +604,6 @@ func (m *AppModel) applyWorkspaceResponse(ws api.WorkspaceResponse) {
 	m.holdingCursor = clampInt(m.holdingCursor, 0, maxInt(0, len(ws.ScopedSummary.Holdings)-1))
 	m.discoverCursor = clampInt(m.discoverCursor, 0, maxInt(0, len(ws.ScreenerRows)-1))
 
-	// Show welcoming First-Run Launchpad once if brand-new empty DB!
 	if !m.initialSynced {
 		m.initialSynced = true
 		if len(ws.Accounts) == 0 {
@@ -400,6 +622,33 @@ func (m *AppModel) activeStrategy() (domain.QuantStrategy, bool) {
 	}
 	m.strategyIdx = clampInt(m.strategyIdx, 0, len(m.ws.Strategies)-1)
 	return m.ws.Strategies[m.strategyIdx], true
+}
+
+func (m *AppModel) currentContextSymbol() string {
+	switch m.activeTab {
+	case tabPortfolio:
+		if len(m.ws.ScopedSummary.Holdings) > 0 && m.holdingCursor < len(m.ws.ScopedSummary.Holdings) {
+			return m.ws.ScopedSummary.Holdings[m.holdingCursor].Symbol
+		}
+	case tabDiscover:
+		if len(m.ws.ScreenerRows) > 0 && m.discoverCursor < len(m.ws.ScreenerRows) {
+			return m.ws.ScreenerRows[m.discoverCursor].Symbol
+		}
+	case tabBacktest:
+		return m.btSymbol
+	case tabQuote:
+		return m.quoteSymbol
+	case tabNews:
+		items := m.filteredNewsItems()
+		if len(items) > 0 && m.newsCursor < len(items) {
+			return m.extractNewsPrimaryTicker(items[m.newsCursor])
+		}
+	case tabRisk:
+		if len(m.ws.RiskAnalytics.Contributions) > 0 && m.riskCursor < len(m.ws.RiskAnalytics.Contributions) {
+			return m.ws.RiskAnalytics.Contributions[m.riskCursor].Symbol
+		}
+	}
+	return m.quoteSymbol
 }
 
 func (m *AppModel) findAccountByID(id int64) (domain.Account, bool) {
@@ -430,6 +679,22 @@ func (m *AppModel) brokerAccounts() []domain.Account {
 	return out
 }
 
+func (m *AppModel) openPaperOrderWithSymbol(prefill string) (tea.Model, tea.Cmd) {
+	brokers := m.brokerAccounts()
+	if len(brokers) == 0 {
+		m.modal = newAddAccountModal(m.ws.BaseCurrency)
+		m.modal.acctType = domain.AccountBroker
+		m.modal.errMsg = "Create a BROKER account first to route paper orders"
+		return m, nil
+	}
+	stratName := "Manual"
+	if st, ok := m.activeStrategy(); ok {
+		stratName = st.Name
+	}
+	m.modal = newPaperOrderModal(brokers, m.filterAccountID, prefill, stratName)
+	return m, nil
+}
+
 func (m *AppModel) setStatus(msg string) {
 	if msg == "" {
 		return
@@ -445,18 +710,45 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, nil
 
+	case sseLiveMsg:
+		m.applyLiveSSESnapshot(api.LiveSnapshot(msg))
+		return m, m.waitForSSECmd()
+
 	case pollTickMsg:
 		return m, tea.Batch(m.fetchWorkspaceCmd(), m.schedulePollCmd())
 
 	case workspaceLoadedMsg:
 		if msg.err != nil {
-			m.connErr = msg.err.Error()
-			m.setStatus("⚠ " + msg.err.Error())
+			if msg.isMutation {
+				m.setStatus("⚠ " + msg.err.Error())
+			} else {
+				m.connErr = msg.err.Error()
+			}
 			return m, nil
 		}
+		if !msg.isMutation && msg.seq < m.appliedSeq {
+			return m, nil // drop stale out-of-order HTTP response
+		}
+		m.appliedSeq = msg.seq
 		m.applyWorkspaceResponse(msg.ws)
 		if msg.statusNote != "" {
 			m.setStatus(msg.statusNote)
+		}
+		return m, nil
+
+	case newsLoadedMsg:
+		m.newsLoading = false
+		if msg.err == nil && len(msg.resp.Items) > 0 {
+			m.newsItems = msg.resp.Items
+			m.newsFetched = true
+		}
+		return m, nil
+
+	case blotterLoadedMsg:
+		if msg.err == nil {
+			m.paperOrders = msg.orders
+			m.paperLedger = msg.ledger
+			m.blotterFetched = true
 		}
 		return m, nil
 
@@ -467,7 +759,7 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.strategyID = msg.saved.ID
 		m.applyWorkspaceResponse(msg.ws)
-		m.setStatus(fmt.Sprintf("Saved Quant Strategy %q and updated tearsheet", msg.saved.Name))
+		m.setStatus(fmt.Sprintf("Saved Quant Strategy %q and updated research session", msg.saved.Name))
 		return m, nil
 
 	case exportDoneMsg:
@@ -509,15 +801,16 @@ func (m *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if msg.Action == tea.MouseActionPress {
 		switch msg.Button {
 		case tea.MouseButtonWheelUp:
-			return m.scrollByWheel(-1), nil
+			m.scrollActiveList(-2)
+			return m, nil
 		case tea.MouseButtonWheelDown:
-			return m.scrollByWheel(1), nil
+			m.scrollActiveList(2)
+			return m, nil
 		case tea.MouseButtonLeft:
 			if m.modal.kind == modalNone && msg.Y == 0 {
 				for _, reg := range m.tabRegions {
 					if msg.X >= reg.startX && msg.X <= reg.endX {
-						m.activeTab = reg.tabIdx
-						return m, m.fetchWorkspaceCmd()
+						return m.activateTab(reg.tabIdx)
 					}
 				}
 			}
@@ -526,7 +819,7 @@ func (m *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *AppModel) scrollByWheel(delta int) tea.Model {
+func (m *AppModel) scrollActiveList(delta int) {
 	if m.modal.kind != modalNone {
 		switch m.modal.kind {
 		case modalCommandPalette:
@@ -536,19 +829,33 @@ func (m *AppModel) scrollByWheel(delta int) tea.Model {
 		case modalOnboarding:
 			m.modal.onboardIdx = clampInt(m.modal.onboardIdx+delta, 0, 2)
 		}
-		return m
+		return
 	}
+
 	switch m.activeTab {
 	case tabPortfolio:
-		m.holdingCursor = clampInt(m.holdingCursor+delta, 0, maxInt(0, len(m.ws.ScopedSummary.Holdings)-1))
+		if m.portfolioFocus == portFocusHoldings {
+			m.holdingCursor = clampInt(m.holdingCursor+delta, 0, maxInt(0, len(m.ws.ScopedSummary.Holdings)-1))
+		}
 	case tabDiscover:
 		m.discoverCursor = clampInt(m.discoverCursor+delta, 0, maxInt(0, len(m.ws.ScreenerRows)-1))
 	case tabBacktest:
-		if m.ws.Backtest != nil {
+		if m.quantModeIdx == 3 && m.ws.QuantSession != nil {
+			m.csCursor = clampInt(m.csCursor+delta, 0, maxInt(0, len(m.ws.QuantSession.CrossSection.Assets)-1))
+		} else if m.ws.Backtest != nil {
 			m.btTradeCursor = clampInt(m.btTradeCursor+delta, 0, maxInt(0, len(m.ws.Backtest.Trades)-1))
 		}
+	case tabNews:
+		items := m.filteredNewsItems()
+		m.newsCursor = clampInt(m.newsCursor+delta, 0, maxInt(0, len(items)-1))
+	case tabInbox:
+		items := m.buildDeskMailItems()
+		m.mailCursor = clampInt(m.mailCursor+delta, 0, maxInt(0, len(items)-1))
+	case tabRisk:
+		m.riskCursor = clampInt(m.riskCursor+delta, 0, maxInt(0, len(m.ws.RiskAnalytics.Contributions)-1))
+	case tabBlotter:
+		m.orderCursor = clampInt(m.orderCursor+delta, 0, maxInt(0, len(m.paperOrders)-1))
 	}
-	return m
 }
 
 func (m *AppModel) jumpToBacktest(symbol string) (tea.Model, tea.Cmd) {
@@ -561,7 +868,7 @@ func (m *AppModel) jumpToBacktest(symbol string) (tea.Model, tea.Cmd) {
 	m.btTradeCursor = 0
 	m.btTradeScroll = 0
 	m.activeTab = tabBacktest
-	m.setStatus(fmt.Sprintf("Opened %s in Quant Lab (%s)...", sym, m.btRange))
+	m.setStatus(fmt.Sprintf("Opened %s in Renaissance Quant Lab (%s)...", sym, m.btRange))
 	return m, m.fetchWorkspaceCmd()
 }
 
@@ -607,27 +914,28 @@ func (m *AppModel) handleWorkspaceKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.seedDemoCmd()
 	case "E":
 		return m, m.exportWorkspaceCmd()
-	case "1":
-		m.activeTab = tabOverview
-		return m, m.fetchWorkspaceCmd()
-	case "2":
-		m.activeTab = tabPortfolio
-		return m, m.fetchWorkspaceCmd()
-	case "3":
-		m.activeTab = tabDiscover
-		return m, m.fetchWorkspaceCmd()
-	case "4":
-		m.activeTab = tabBacktest
-		return m, m.fetchWorkspaceCmd()
-	case "5":
-		m.activeTab = tabQuote
-		return m, m.fetchWorkspaceCmd()
+	case "1", "f1":
+		return m.activateTab(tabOverview)
+	case "2", "f2":
+		return m.activateTab(tabPortfolio)
+	case "3", "f3":
+		return m.activateTab(tabDiscover)
+	case "4", "f4":
+		return m.activateTab(tabBacktest)
+	case "5", "f5":
+		return m.activateTab(tabQuote)
+	case "6", "f6":
+		return m.activateTab(tabNews)
+	case "7", "f7":
+		return m.activateTab(tabInbox)
+	case "8", "f8":
+		return m.activateTab(tabRisk)
+	case "9", "f9":
+		return m.activateTab(tabBlotter)
 	case "tab":
-		m.activeTab = (m.activeTab + 1) % 5
-		return m, m.fetchWorkspaceCmd()
+		return m.activateTab(m.activeTab + 1)
 	case "shift+tab":
-		m.activeTab = (m.activeTab + 4) % 5
-		return m, m.fetchWorkspaceCmd()
+		return m.activateTab(m.activeTab - 1)
 	case "t":
 		_, idx := FindTheme(m.themeID)
 		next := BuiltinThemes[(idx+1)%len(BuiltinThemes)]
@@ -640,29 +948,24 @@ func (m *AppModel) handleWorkspaceKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus("Stealth / Privacy Mode OFF")
 		}
 		return m, nil
-	case "g":
+	case "v":
+		return m.cycleVisualMode()
+	case "home", "g":
 		if m.activeTab == tabQuote {
-			switch m.quoteChartMode {
-			case "candle":
-				m.quoteChartMode = "braille"
-				m.setStatus("Quote Chart → Smooth Braille + SMA(20)")
-			case "braille":
-				m.quoteChartMode = "arc"
-				m.setStatus("Quote Chart → Arc Line + SMA(20)")
-			default:
-				m.quoteChartMode = "candle"
-				m.setStatus("Quote Chart → Bloomberg OHLC Candlesticks")
-			}
-			return m, nil
+			// Keep 'g' convenient in Quote <DES> while Home always jumps top
+			return m.cycleVisualMode()
 		}
-		next := "arc"
-		if m.chartStyle == "arc" {
-			next = "braille"
-		}
-		m.chartStyle = next
-		return m, m.mutateAndReloadCmd("Chart style → "+next, func(ctx context.Context) error {
-			return m.client.UpdateSettings(ctx, api.UpdateSettingsRequest{ChartStyle: &next})
-		})
+		m.scrollActiveList(-9999)
+		return m, nil
+	case "end", "G":
+		m.scrollActiveList(9999)
+		return m, nil
+	case "pgdown", "ctrl+d":
+		m.scrollActiveList(8)
+		return m, nil
+	case "pgup", "ctrl+u":
+		m.scrollActiveList(-8)
+		return m, nil
 	case "c":
 		m.modal = newCurrencyModal(m.ws.BaseCurrency)
 		return m, nil
@@ -693,8 +996,50 @@ func (m *AppModel) handleWorkspaceKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleBacktestKey(key)
 	case tabQuote:
 		return m.handleQuoteKey(key)
+	case tabNews:
+		return m.handleNewsKey(key)
+	case tabInbox:
+		return m.handleInboxKey(key)
+	case tabRisk:
+		return m.handleRiskKey(key)
+	case tabBlotter:
+		return m.handleBlotterKey(key)
 	}
 	return m, nil
+}
+
+func (m *AppModel) cycleVisualMode() (tea.Model, tea.Cmd) {
+	switch m.activeTab {
+	case tabBacktest:
+		m.quantModeIdx = (m.quantModeIdx + 1) % len(quantLabModes)
+		m.setStatus("Quant Session Mode → " + quantLabModes[m.quantModeIdx])
+		if m.ws.QuantSession == nil {
+			return m, m.fetchWorkspaceCmd()
+		}
+		return m, nil
+	case tabQuote:
+		switch m.quoteChartMode {
+		case "candle":
+			m.quoteChartMode = "braille"
+			m.setStatus("Quote Chart → Smooth Braille + SMA(20)")
+		case "braille":
+			m.quoteChartMode = "arc"
+			m.setStatus("Quote Chart → Arc Line + SMA(20)")
+		default:
+			m.quoteChartMode = "candle"
+			m.setStatus("Quote Chart → Bloomberg OHLC Candlesticks")
+		}
+		return m, nil
+	default:
+		next := "arc"
+		if m.chartStyle == "arc" {
+			next = "braille"
+		}
+		m.chartStyle = next
+		return m, m.mutateAndReloadCmd("Chart style → "+next, func(ctx context.Context) error {
+			return m.client.UpdateSettings(ctx, api.UpdateSettingsRequest{ChartStyle: &next})
+		})
+	}
 }
 
 func (m *AppModel) handleOverviewKey(key string) (tea.Model, tea.Cmd) {
@@ -705,6 +1050,8 @@ func (m *AppModel) handleOverviewKey(key string) (tea.Model, tea.Cmd) {
 		return m.cycleTimeRange(1)
 	case "s":
 		return m.openAddStockWithSymbol("")
+	case "o":
+		return m.openPaperOrderWithSymbol(m.currentContextSymbol())
 	}
 	return m, nil
 }
@@ -733,6 +1080,8 @@ func (m *AppModel) handlePortfolioKey(key string) (tea.Model, tea.Cmd) {
 		})
 	case "s":
 		return m.openAddStockWithSymbol("")
+	case "o":
+		return m.openPaperOrderWithSymbol(m.currentContextSymbol())
 	case "u", "$":
 		if m.accountCursor > 0 && m.accountCursor < len(m.accountItems) {
 			if acct, ok := m.findAccountByID(m.accountItems[m.accountCursor].accountID); ok {
@@ -777,13 +1126,9 @@ func (m *AppModel) handleDiscoverKey(key string) (tea.Model, tea.Cmd) {
 	rows := m.ws.ScreenerRows
 	switch key {
 	case "up", "k":
-		if len(rows) > 0 {
-			m.discoverCursor = clampInt(m.discoverCursor-1, 0, len(rows)-1)
-		}
+		m.scrollActiveList(-1)
 	case "down", "j":
-		if len(rows) > 0 {
-			m.discoverCursor = clampInt(m.discoverCursor+1, 0, len(rows)-1)
-		}
+		m.scrollActiveList(1)
 	case "left", "h":
 		m.discoverCatIdx = (m.discoverCatIdx - 1 + len(domain.UniverseCategories)) % len(domain.UniverseCategories)
 		m.discoverCursor = 0
@@ -818,11 +1163,7 @@ func (m *AppModel) handleDiscoverKey(key string) (tea.Model, tea.Cmd) {
 			return m.jumpToBacktest(rows[m.discoverCursor].Symbol)
 		}
 	case "s":
-		sym := ""
-		if len(rows) > 0 && m.discoverCursor < len(rows) {
-			sym = rows[m.discoverCursor].Symbol
-		}
-		return m.openAddStockWithSymbol(sym)
+		return m.openAddStockWithSymbol(m.currentContextSymbol())
 	case "n":
 		m.modal = newStrategyEditorModal(domain.QuantStrategy{}, false)
 	case "e":
@@ -835,22 +1176,24 @@ func (m *AppModel) handleDiscoverKey(key string) (tea.Model, tea.Cmd) {
 
 func (m *AppModel) handleBacktestKey(key string) (tea.Model, tea.Cmd) {
 	switch key {
-	case ",", "<", "left", "h":
+	case ",", "<":
 		return m, m.cycleActiveStrategy(-1)
-	case ".", ">", "right", "l":
+	case ".", ">":
 		return m, m.cycleActiveStrategy(1)
+	case "left", "h":
+		m.quantModeIdx = (m.quantModeIdx - 1 + len(quantLabModes)) % len(quantLabModes)
+		return m, nil
+	case "right", "l":
+		m.quantModeIdx = (m.quantModeIdx + 1) % len(quantLabModes)
+		return m, nil
 	case "[":
 		return m.cycleBacktestRange(-1)
 	case "]":
 		return m.cycleBacktestRange(1)
 	case "up", "k":
-		if m.ws.Backtest != nil && len(m.ws.Backtest.Trades) > 0 {
-			m.btTradeCursor = clampInt(m.btTradeCursor-1, 0, len(m.ws.Backtest.Trades)-1)
-		}
+		m.scrollActiveList(-1)
 	case "down", "j":
-		if m.ws.Backtest != nil && len(m.ws.Backtest.Trades) > 0 {
-			m.btTradeCursor = clampInt(m.btTradeCursor+1, 0, len(m.ws.Backtest.Trades)-1)
-		}
+		m.scrollActiveList(1)
 	case "i":
 		return m.jumpToQuote(m.btSymbol)
 	case "n":
@@ -869,7 +1212,16 @@ func (m *AppModel) handleBacktestKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "s":
 		return m.openAddStockWithSymbol(m.btSymbol)
+	case "o":
+		return m.openPaperOrderWithSymbol(m.btSymbol)
 	case "enter":
+		if m.quantModeIdx == 3 && m.ws.QuantSession != nil {
+			assets := m.ws.QuantSession.CrossSection.Assets
+			if len(assets) > 0 && m.csCursor < len(assets) {
+				m.quantModeIdx = 0
+				return m.jumpToBacktest(assets[m.csCursor].Symbol)
+			}
+		}
 		return m, m.forceServerRefreshCmd()
 	}
 	return m, nil
@@ -885,12 +1237,158 @@ func (m *AppModel) handleQuoteKey(key string) (tea.Model, tea.Cmd) {
 		return m.jumpToBacktest(m.quoteSymbol)
 	case "s":
 		return m.openAddStockWithSymbol(m.quoteSymbol)
+	case "o":
+		return m.openPaperOrderWithSymbol(m.quoteSymbol)
 	case "w":
 		name := m.quoteSymbol
 		if m.ws.SecurityDetail != nil && m.ws.SecurityDetail.Name != "" {
 			name = m.ws.SecurityDetail.Name
 		}
 		return m, m.toggleWatchlistCmd(m.quoteSymbol, name)
+	}
+	return m, nil
+}
+
+func (m *AppModel) handleNewsKey(key string) (tea.Model, tea.Cmd) {
+	items := m.filteredNewsItems()
+	switch key {
+	case "up", "k":
+		m.scrollActiveList(-1)
+	case "down", "j":
+		m.scrollActiveList(1)
+	case "left", "h":
+		m.newsTabIdx = (m.newsTabIdx - 1 + len(newsFilterTabs)) % len(newsFilterTabs)
+		m.newsCursor = 0
+		m.newsScroll = 0
+	case "right", "l":
+		m.newsTabIdx = (m.newsTabIdx + 1) % len(newsFilterTabs)
+		m.newsCursor = 0
+		m.newsScroll = 0
+	case "enter", "i":
+		if len(items) > 0 && m.newsCursor < len(items) {
+			return m.jumpToQuote(m.extractNewsPrimaryTicker(items[m.newsCursor]))
+		}
+	case "b":
+		if len(items) > 0 && m.newsCursor < len(items) {
+			return m.jumpToBacktest(m.extractNewsPrimaryTicker(items[m.newsCursor]))
+		}
+	case "s":
+		if len(items) > 0 && m.newsCursor < len(items) {
+			return m.openAddStockWithSymbol(m.extractNewsPrimaryTicker(items[m.newsCursor]))
+		}
+	case "w":
+		if len(items) > 0 && m.newsCursor < len(items) {
+			sym := m.extractNewsPrimaryTicker(items[m.newsCursor])
+			return m, m.toggleWatchlistCmd(sym, sym)
+		}
+	}
+	return m, nil
+}
+
+func (m *AppModel) handleInboxKey(key string) (tea.Model, tea.Cmd) {
+	items := m.buildDeskMailItems()
+	switch key {
+	case "up", "k":
+		m.scrollActiveList(-1)
+		if items2 := m.buildDeskMailItems(); m.mailCursor < len(items2) {
+			m.mailRead[items2[m.mailCursor].ID] = true
+		}
+	case "down", "j":
+		m.scrollActiveList(1)
+		if items2 := m.buildDeskMailItems(); m.mailCursor < len(items2) {
+			m.mailRead[items2[m.mailCursor].ID] = true
+		}
+	case "left", "h":
+		m.mailFolderIdx = (m.mailFolderIdx - 1 + len(mailFolders)) % len(mailFolders)
+		m.mailCursor = 0
+		m.mailScroll = 0
+	case "right", "l":
+		m.mailFolderIdx = (m.mailFolderIdx + 1) % len(mailFolders)
+		m.mailCursor = 0
+		m.mailScroll = 0
+	case "n":
+		m.modal = newComposeMailModal()
+	case "enter":
+		if len(items) > 0 && m.mailCursor < len(items) {
+			it := items[m.mailCursor]
+			m.mailRead[it.ID] = true
+			if it.ActionSym != "" {
+				return m.jumpToQuote(it.ActionSym)
+			}
+			return m.activateTab(it.ActionTab)
+		}
+	}
+	return m, nil
+}
+
+func (m *AppModel) handleRiskKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "up", "k":
+		m.scrollActiveList(-1)
+	case "down", "j":
+		m.scrollActiveList(1)
+	case "o":
+		m.riskSortIdx = (m.riskSortIdx + 1) % len(riskSortModes)
+		m.riskCursor = 0
+		m.riskScroll = 0
+	case "enter", "i":
+		sym := m.currentContextSymbol()
+		if sym != "" {
+			return m.jumpToQuote(sym)
+		}
+	case "b":
+		sym := m.currentContextSymbol()
+		if sym != "" {
+			return m.jumpToBacktest(sym)
+		}
+	}
+	return m, nil
+}
+
+func (m *AppModel) handleBlotterKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "up", "k":
+		m.scrollActiveList(-1)
+	case "down", "j":
+		m.scrollActiveList(1)
+	case "o", "n":
+		return m.openPaperOrderWithSymbol(m.quoteSymbol)
+	case "V":
+		m.modal = newDividendModal(m.quoteSymbol)
+	case "F":
+		if len(m.paperOrders) > 0 && m.orderCursor < len(m.paperOrders) {
+			ord := m.paperOrders[m.orderCursor]
+			if ord.Status != domain.OrderOpen {
+				m.setStatus(fmt.Sprintf("Order #%d is already %s", ord.ID, ord.Status))
+				return m, nil
+			}
+			return m, tea.Batch(
+				m.mutateAndReloadCmd(fmt.Sprintf("Filled paper order #%d (%s %s)", ord.ID, ord.Side, ord.Symbol), func(ctx context.Context) error {
+					_, err := m.client.FillOrder(ctx, ord.ID)
+					return err
+				}),
+				m.fetchBlotterCmd(),
+			)
+		}
+	case "x", "d":
+		if len(m.paperOrders) > 0 && m.orderCursor < len(m.paperOrders) {
+			ord := m.paperOrders[m.orderCursor]
+			if ord.Status != domain.OrderOpen {
+				m.setStatus(fmt.Sprintf("Only OPEN orders can be cancelled (order #%d is %s)", ord.ID, ord.Status))
+				return m, nil
+			}
+			return m, tea.Batch(
+				m.mutateAndReloadCmd(fmt.Sprintf("Cancelled open order #%d", ord.ID), func(ctx context.Context) error {
+					_, err := m.client.CancelOrder(ctx, ord.ID)
+					return err
+				}),
+				m.fetchBlotterCmd(),
+			)
+		}
+	case "enter", "i":
+		if len(m.paperOrders) > 0 && m.orderCursor < len(m.paperOrders) {
+			return m.jumpToQuote(m.paperOrders[m.orderCursor].Symbol)
+		}
 	}
 	return m, nil
 }
@@ -1052,14 +1550,15 @@ func (m *AppModel) lotsForSymbol(symbol string) []lotChoice {
 }
 
 func (m *AppModel) View() string {
-	if m.width < 56 || m.height < 16 {
+	if m.width < 58 || m.height < 16 {
 		return "Terminal window too small — please resize to at least 68x18."
 	}
 
 	header := m.renderTopHeader()
 	tape := m.renderMarketTape()
 	footer := m.renderFooter()
-	bodyH := maxInt(10, m.height-lipgloss.Height(header)-lipgloss.Height(tape)-lipgloss.Height(footer))
+	// Exact 3-row chrome (header=1, tape=1, footer=1) guaranteed by renderFixedBar!
+	bodyH := maxInt(10, m.height-3)
 
 	if m.modal.kind != modalNone {
 		placed := lipgloss.Place(m.width, bodyH, lipgloss.Center, lipgloss.Center, m.renderModal())
@@ -1076,6 +1575,14 @@ func (m *AppModel) View() string {
 		body = m.renderBacktestTab(m.width, bodyH)
 	case tabQuote:
 		body = m.renderQuoteTab(m.width, bodyH)
+	case tabNews:
+		body = m.renderNewsTab(m.width, bodyH)
+	case tabInbox:
+		body = m.renderInboxTab(m.width, bodyH)
+	case tabRisk:
+		body = m.renderRiskTab(m.width, bodyH)
+	case tabBlotter:
+		body = m.renderBlotterTab(m.width, bodyH)
 	default:
 		body = m.renderOverviewTab(m.width, bodyH)
 	}
@@ -1087,26 +1594,48 @@ func (m *AppModel) renderTopHeader() string {
 	s := m.styles
 	brand := s.Brand.Render("MYRIDA")
 
-	tabs := []struct {
+	// Compact labels when width < 134 so all 9 Bloomberg workspaces fit on 1 line with zero wrapping!
+	compact := m.width < 134
+	type tabDef struct {
 		idx   int
-		label string
-	}{
-		{tabOverview, "1 Overview"},
-		{tabPortfolio, "2 Portfolio"},
-		{tabDiscover, "3 Discover"},
-		{tabBacktest, "4 Quant Lab"},
-		{tabQuote, "5 Quote <DES>"},
+		full  string
+		short string
+	}
+	tabs := []tabDef{
+		{tabOverview, "1 OVW", "1 OVW"},
+		{tabPortfolio, "2 PORT", "2 PORT"},
+		{tabDiscover, "3 SCR", "3 SCR"},
+		{tabBacktest, "4 LAB", "4 LAB"},
+		{tabQuote, "5 DES", "5 DES"},
+		{tabNews, "6 TOP", "6 TOP"},
+		{tabInbox, "7 MSG", "7 MSG"},
+		{tabRisk, "8 RSK", "8 RSK"},
+		{tabBlotter, "9 OMS", "9 OMS"},
 	}
 
-	curX := 1 + lipgloss.Width(brand) + 2 // AppHeader has 1 left padding + brand + 2 spaces
+	activeStyle := s.TabActive
+	inactiveStyle := s.TabInactive
+	if compact {
+		activeStyle = activeStyle.Padding(0, 1)
+		inactiveStyle = inactiveStyle.Padding(0, 1)
+	} else {
+		activeStyle = activeStyle.Padding(0, 1)
+		inactiveStyle = inactiveStyle.Padding(0, 1)
+	}
+
+	curX := 1 + lipgloss.Width(brand) + 1
 	regions := make([]tabHitRegion, 0, len(tabs))
 	var tabViews []string
 	for _, tb := range tabs {
+		lbl := tb.full
+		if compact {
+			lbl = tb.short
+		}
 		var rendered string
 		if tb.idx == m.activeTab {
-			rendered = s.TabActive.Render(tb.label)
+			rendered = activeStyle.Render(lbl)
 		} else {
-			rendered = s.TabInactive.Render(tb.label)
+			rendered = inactiveStyle.Render(lbl)
 		}
 		w := lipgloss.Width(rendered)
 		regions = append(regions, tabHitRegion{tabIdx: tb.idx, startX: curX, endX: curX + w - 1})
@@ -1116,44 +1645,36 @@ func (m *AppModel) renderTopHeader() string {
 	m.tabRegions = regions
 	navBar := lipgloss.JoinHorizontal(lipgloss.Center, tabViews...)
 
-	srvMode := "local"
-	if m.client != nil && m.client.ModeLabel() != "" {
-		srvMode = m.client.ModeLabel()
-	}
-
 	var syncBadge string
 	switch {
 	case m.connErr != "":
-		syncBadge = s.ErrorText.Render("⚠ Server Offline")
+		syncBadge = s.ErrorText.Render("⚠ OFFLINE")
 	case m.ws.Refreshing:
-		syncBadge = s.BadgeWarn.Render("↻ Syncing · " + srvMode)
-	case m.ws.OfflineErr != "":
-		syncBadge = s.BadgeWarn.Render("⚠ Cached · " + srvMode)
+		syncBadge = s.BadgeWarn.Render("↻ SYNC")
+	case m.sseConnected:
+		syncBadge = s.BadgeLive.Render("● STREAM LIVE")
 	default:
-		syncBadge = s.BadgeLive.Render("● " + srvMode)
+		syncBadge = s.BadgeLive.Render("● LINK OK")
 	}
 
 	themeBadge := s.BadgeAccent.Render(s.Palette.Name + " [t]")
 	baseBadge := s.Badge.Render(m.ws.BaseCurrency + " [c]")
 	var privBadge string
 	if m.privacy {
-		privBadge = s.BadgePrivacy.Render("STEALTH [p]")
+		privBadge = s.BadgePrivacy.Render("STEALTH")
 	}
 
-	left := lipgloss.JoinHorizontal(lipgloss.Center, brand, "  ", navBar)
+	left := lipgloss.JoinHorizontal(lipgloss.Center, brand, " ", navBar)
 	right := lipgloss.JoinHorizontal(lipgloss.Center, syncBadge, themeBadge, baseBadge, privBadge)
-	gap := maxInt(1, m.width-lipgloss.Width(left)-lipgloss.Width(right)-2)
-	row := left
-	if lipgloss.Width(left)+lipgloss.Width(right)+1 <= m.width-2 {
-		row = left + strings.Repeat(" ", gap) + right
-	}
-	return s.AppHeader.Width(m.width).Render(row)
+	innerW := maxInt(20, m.width-2)
+	return renderFixedBar(s.AppHeader, m.width, joinLR(left, right, innerW))
 }
 
 func (m *AppModel) renderMarketTape() string {
 	s := m.styles
+	innerW := maxInt(20, m.width-2)
 	if len(m.ws.MarketTape) == 0 {
-		return s.StatusBar.Width(m.width).Render(s.Muted.Render("MARKET PULSE: Syncing benchmark tape...   │   Press [/] or [:] for Bloomberg <GO> Omnibox"))
+		return renderFixedBar(s.StatusBar, m.width, s.Muted.Render("MARKET PULSE: Linking benchmark stream...   │   Press [/] or [:] for Bloomberg <GO> Omnibox"))
 	}
 
 	var items []string
@@ -1176,13 +1697,8 @@ func (m *AppModel) renderMarketTape() string {
 	}
 
 	tapeLeft := strings.Join(items, s.Muted.Render("  │  "))
-	omniboxHint := s.KeyHint.Render("[/ or :]") + s.Muted.Render(" <GO> Omnibox")
-	gap := maxInt(1, m.width-lipgloss.Width(tapeLeft)-lipgloss.Width(omniboxHint)-2)
-	line := tapeLeft
-	if lipgloss.Width(tapeLeft)+lipgloss.Width(omniboxHint)+2 <= m.width-2 {
-		line = tapeLeft + strings.Repeat(" ", gap) + omniboxHint
-	}
-	return s.StatusBar.Width(m.width).Render(line)
+	omniboxHint := s.KeyHint.Render("[/ or :]") + s.Muted.Render(" <GO>")
+	return renderFixedBar(s.StatusBar, m.width, joinLR(tapeLeft, omniboxHint, innerW))
 }
 
 func (m *AppModel) formatAccountLine(idx int, name, ccyTag, amountStr string, width int, paneFocused bool) string {
@@ -1212,86 +1728,98 @@ func (m *AppModel) formatAccountLine(idx int, name, ccyTag, amountStr string, wi
 
 func (m *AppModel) renderFooter() string {
 	s := m.styles
+	innerW := maxInt(20, m.width-2)
 
-	if m.statusMsg != "" && time.Since(m.statusAt) < 7*time.Second {
-		msg := s.Accent.Render("» "+m.statusMsg) + "   " + s.Muted.Render("[/] <GO> Omnibox  [?] Help  [q] Quit")
-		return s.StatusBar.Width(m.width).Render(truncateANSIOrPlain(msg, maxInt(20, m.width-2)))
+	if m.statusMsg != "" && time.Since(m.statusAt) < 6*time.Second {
+		left := s.Accent.Render("» " + m.statusMsg)
+		right := s.Muted.Render("[/] <GO>  [?] Help  [q] Quit")
+		return renderFixedBar(s.StatusBar, m.width, joinLR(left, right, innerW))
 	}
 
 	items := []string{
-		s.KeyHint.Render("1-5/Click") + " Tab",
+		s.KeyHint.Render("1-9") + " Desk",
 		s.KeyHint.Render("/ or :") + " <GO>",
 	}
 
 	switch m.activeTab {
 	case tabOverview:
 		items = append(items,
-			s.KeyHint.Render("D")+" Demo Tour",
-			s.KeyHint.Render("a")+" +Acct",
-			s.KeyHint.Render("s")+" +Stock",
-			s.KeyHint.Render("[/]")+" Horizon",
-			s.KeyHint.Render("E")+" Export",
-			s.KeyHint.Render("t")+" Theme",
+			s.KeyHint.Render("D")+" Demo",
+			s.KeyHint.Render("a/s")+" +Acct/Stock",
+			s.KeyHint.Render("o")+" Order",
+			s.KeyHint.Render("[/]")+" Range",
+			s.KeyHint.Render("6")+" News",
+			s.KeyHint.Render("7")+" Mail",
 		)
 	case tabPortfolio:
 		items = append(items,
 			s.KeyHint.Render("h/l")+" Pane",
 			s.KeyHint.Render("a/u")+" +Acct/Cash$",
 			s.KeyHint.Render("s")+" +Stock",
-			s.KeyHint.Render("Enter/i")+" <DES>",
-			s.KeyHint.Render("b")+" Backtest",
-			s.KeyHint.Render("e/d")+" Edit/Del",
+			s.KeyHint.Render("o")+" Order",
+			s.KeyHint.Render("i")+" <DES>",
+			s.KeyHint.Render("b")+" Lab",
 		)
 	case tabDiscover:
 		items = append(items,
 			s.KeyHint.Render("h/l")+" Sector",
-			s.KeyHint.Render(",/.")+" Strategy",
+			s.KeyHint.Render(",/.")+" Alpha",
 			s.KeyHint.Render("o")+" Sort",
-			s.KeyHint.Render("Enter/i")+" <DES>",
-			s.KeyHint.Render("b")+" Backtest",
+			s.KeyHint.Render("Enter")+" <DES>",
+			s.KeyHint.Render("b")+" Lab",
 			s.KeyHint.Render("s")+" Buy",
 		)
 	case tabBacktest:
 		items = append(items,
-			s.KeyHint.Render("f")+" Ticker",
-			s.KeyHint.Render(",/.")+" Strategy",
-			s.KeyHint.Render("[/]")+" 1Y/2Y/5Y",
+			s.KeyHint.Render("v/h/l")+" Session Mode",
+			s.KeyHint.Render(",/.")+" Alpha",
+			s.KeyHint.Render("[/]")+" 1Y..5Y",
 			s.KeyHint.Render("n/e")+" +Write/Edit DSL",
-			s.KeyHint.Render("i")+" <DES>",
+			s.KeyHint.Render("o")+" Order",
 			s.KeyHint.Render("E")+" Export",
 		)
 	case tabQuote:
 		items = append(items,
 			s.KeyHint.Render("f")+" Ticker",
-			s.KeyHint.Render("g")+" Candle/Line",
+			s.KeyHint.Render("v/g")+" Candle/Line",
 			s.KeyHint.Render("[/]")+" 1M..5Y",
-			s.KeyHint.Render("s")+" Buy",
-			s.KeyHint.Render("b")+" Backtest",
+			s.KeyHint.Render("o")+" Order",
+			s.KeyHint.Render("b")+" Lab",
 			s.KeyHint.Render("w")+" ★",
+		)
+	case tabNews:
+		items = append(items,
+			s.KeyHint.Render("h/l")+" Wire Desk",
+			s.KeyHint.Render("j/k")+" Story",
+			s.KeyHint.Render("Enter/i")+" <DES>",
+			s.KeyHint.Render("b")+" Lab",
+			s.KeyHint.Render("r")+" Pull RSS",
+		)
+	case tabInbox:
+		items = append(items,
+			s.KeyHint.Render("h/l")+" Folder",
+			s.KeyHint.Render("j/k")+" Message",
+			s.KeyHint.Render("Enter")+" Action",
+			s.KeyHint.Render("n")+" Compose Memo",
+		)
+	case tabRisk:
+		items = append(items,
+			s.KeyHint.Render("o")+" Sort Risk/Vol/Beta/ADV",
+			s.KeyHint.Render("j/k")+" Asset",
+			s.KeyHint.Render("Enter")+" <DES>",
+			s.KeyHint.Render("b")+" Lab",
+		)
+	case tabBlotter:
+		items = append(items,
+			s.KeyHint.Render("o")+" +Order Ticket",
+			s.KeyHint.Render("F")+" Fill Open",
+			s.KeyHint.Render("x")+" Cancel",
+			s.KeyHint.Render("V")+" Post Dividend",
+			s.KeyHint.Render("Enter")+" <DES>",
 		)
 	}
 	items = append(items, s.KeyHint.Render("?")+" Help", s.KeyHint.Render("q")+" Quit")
-	return s.StatusBar.Width(m.width).Render(strings.Join(items, " │ "))
-}
-
-func truncateWidth(s string, maxW int) string {
-	if maxW <= 0 {
-		return ""
-	}
-	if runewidth.StringWidth(s) <= maxW {
-		return s
-	}
-	if maxW <= 1 {
-		return "…"
-	}
-	return runewidth.Truncate(s, maxW, "…")
-}
-
-func truncateANSIOrPlain(s string, maxW int) string {
-	if lipgloss.Width(s) <= maxW {
-		return s
-	}
-	return s
+	return renderFixedBar(s.StatusBar, m.width, strings.Join(items, " │ "))
 }
 
 func padRight(s string, w int) string {

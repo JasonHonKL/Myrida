@@ -112,21 +112,11 @@ func (m *AppModel) renderQuoteBanner(outerW int) string {
 		"  ",
 		s.BadgeAccent.Render(modeLabel+" [g]"),
 	)
-	gap1 := maxInt(1, innerW-lipgloss.Width(row1Left)-lipgloss.Width(row1Right))
-	row1 := row1Left
-	if lipgloss.Width(row1Left)+lipgloss.Width(row1Right)+1 <= innerW {
-		row1 = row1Left + strings.Repeat(" ", gap1) + row1Right
-	}
 
 	row2Right := s.Muted.Render("[f] Ticker  •  [s] Buy  •  [b] Backtest  •  [w] ★")
 	row2Left := s.Secondary.Render(ohlcLine)
-	gap2 := maxInt(1, innerW-lipgloss.Width(row2Left)-lipgloss.Width(row2Right))
-	row2 := row2Left
-	if lipgloss.Width(row2Left)+lipgloss.Width(row2Right)+1 <= innerW {
-		row2 = row2Left + strings.Repeat(" ", gap2) + row2Right
-	}
 
-	return s.PaneBlurred.Width(outerW - 2).Render(row1 + "\n" + row2)
+	return renderPaneBox(s.PaneBlurred, outerW, 4, joinLR(row1Left, row1Right, innerW)+"\n"+joinLR(row2Left, row2Right, innerW))
 }
 
 func render52WeekBar(pct float64, width int, s Styles) string {
@@ -167,12 +157,7 @@ func (m *AppModel) renderQuoteChartPane(outerW, outerH int) string {
 		)
 	}
 
-	hint := s.Muted.Render("[g] Cycle Candle / Braille / Arc   [[/]] Horizon")
-	gap := maxInt(1, innerW-lipgloss.Width(legend)-lipgloss.Width(hint))
-	hdr := legend
-	if lipgloss.Width(legend)+lipgloss.Width(hint)+1 <= innerW {
-		hdr = legend + strings.Repeat(" ", gap) + hint
-	}
+	hint := s.Muted.Render("[v] Cycle Candle / Braille / Arc   [[/]] Horizon")
 
 	var bars []domain.OHLCVBar
 	var sma []float64
@@ -186,7 +171,7 @@ func (m *AppModel) renderQuoteChartPane(outerW, outerH int) string {
 	}
 
 	body := renderSecurityPriceChart(innerW, maxInt(3, innerH-1), bars, sma, m.quoteChartMode, ccy, m.ws.Refreshing, s)
-	return s.PaneFocused.Width(outerW - 2).Height(innerH).Render(hdr + "\n" + body)
+	return renderPaneBox(s.PaneFocused, outerW, outerH, joinLR(legend, hint, innerW)+"\n"+body)
 }
 
 func (m *AppModel) renderQuoteTechMatrixPane(outerW, outerH int) string {
@@ -194,7 +179,7 @@ func (m *AppModel) renderQuoteTechMatrixPane(outerW, outerH int) string {
 	innerH := maxInt(5, outerH-2)
 	sec := m.ws.SecurityDetail
 	if sec == nil || !sec.HasData {
-		return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(s.PaneTitleBlur.Render("Technical & Quant Matrix") + "\n\n" + s.Muted.Render("Syncing market data..."))
+		return renderPaneBox(s.PaneBlurred, outerW, outerH, s.PaneTitleBlur.Render("Technical & Quant Matrix")+"\n\n"+s.Muted.Render("Syncing market data..."))
 	}
 
 	fmtSigned := func(v float64) string {
@@ -254,10 +239,8 @@ func (m *AppModel) renderQuoteTechMatrixPane(outerW, outerH int) string {
 			fmtSigned(sec.Ret5D), fmtSigned(sec.Ret1M), r3m, r1y),
 		fmt.Sprintf("1Y Sharpe/Vol: %.2f  /  %.1f%% (MaxDD %.1f%%)", sec.Sharpe1Y, sec.AnnVol1Y, sec.MaxDD1Y),
 	}
-	for len(lines) < innerH {
-		lines = append(lines, "")
-	}
-	return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(strings.Join(lines[:innerH], "\n"))
+	_ = innerH
+	return renderPaneBox(s.PaneBlurred, outerW, outerH, strings.Join(lines, "\n"))
 }
 
 func (m *AppModel) renderQuoteConsensusPane(outerW, outerH int) string {
@@ -270,25 +253,20 @@ func (m *AppModel) renderQuoteConsensusPane(outerW, outerH int) string {
 	if sec != nil && sec.ConsensusVerdict != "" {
 		verdict = s.AccentAlt.Render(sec.ConsensusVerdict)
 	}
-	title := s.PaneTitleBlur.Render("Multi-Strategy Consensus Matrix")
-	gap := maxInt(1, innerW-lipgloss.Width(title)-lipgloss.Width(verdict))
-	topLine := title
-	if lipgloss.Width(title)+lipgloss.Width(verdict)+1 <= innerW {
-		topLine = title + strings.Repeat(" ", gap) + verdict
-	}
+	topLine := joinLR(s.PaneTitleBlur.Render("Multi-Strategy Consensus Matrix"), verdict, innerW)
 
-	colHdr := s.TableHeader.Width(innerW).Render(strings.Join([]string{
+	colHdr := renderRowLine(s.TableHeader, strings.Join([]string{
 		padRight("STRATEGY", 24),
 		padRight("LIVE SIGNAL", 15),
 		padLeft("1Y RET", 9),
 		padLeft("SHARPE", 7),
 		padLeft("WIN%", 7),
 		padLeft("MAX DD", 8),
-	}, " "))
+	}, " "), innerW)
 
 	bodyRows := maxInt(1, innerH-3)
 	if sec == nil || len(sec.StrategyMatrix) == 0 {
-		return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(topLine + "\n" + colHdr + "\n" + s.Muted.Render("  Waiting for 1Y OHLCV bars..."))
+		return renderPaneBox(s.PaneBlurred, outerW, outerH, topLine+"\n"+colHdr+"\n"+s.Muted.Render("  Waiting for 1Y OHLCV bars..."))
 	}
 
 	var lines []string
@@ -316,10 +294,7 @@ func (m *AppModel) renderQuoteConsensusPane(outerW, outerH int) string {
 			padLeft(fmt.Sprintf("%.1f%%", row.MaxDDPct), 8),
 		}, " "))
 	}
-	for len(lines) < bodyRows {
-		lines = append(lines, "")
-	}
-	return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(lipgloss.JoinVertical(lipgloss.Left, topLine, colHdr, strings.Join(lines[:bodyRows], "\n")))
+	return renderPaneBox(s.PaneBlurred, outerW, outerH, lipgloss.JoinVertical(lipgloss.Left, topLine, colHdr, strings.Join(lines, "\n")))
 }
 
 func (m *AppModel) renderQuotePositionPane(outerW, outerH int) string {
@@ -364,8 +339,6 @@ func (m *AppModel) renderQuotePositionPane(outerW, outerH int) string {
 		s.KeyHint.Render("[w]")+" Toggle Watchlist ★",
 		s.KeyHint.Render("[/]")+" Type Any Ticker <GO> in Omnibox",
 	)
-	for len(lines) < innerH {
-		lines = append(lines, "")
-	}
-	return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(strings.Join(lines[:innerH], "\n"))
+	_ = innerH
+	return renderPaneBox(s.PaneBlurred, outerW, outerH, strings.Join(lines, "\n"))
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/JasonHonKL/Myrida/internal/server"
 	"github.com/JasonHonKL/Myrida/internal/store"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func execCmd(m *AppModel, cmd tea.Cmd) {
@@ -117,8 +118,8 @@ func TestClientServerBloombergWorkstationFlow(t *testing.T) {
 	// 5. Switch to Tab 4 (Quant Lab), verify Walk-Forward OOS & Kelly %, write custom DSL strategy, and export CSV+JSON!
 	sendKeyAndExec(app, "4")
 	btView := app.View()
-	if !strings.Contains(btView, "Walk-Fwd OOS") || !strings.Contains(btView, "Kelly Optimal") {
-		t.Fatalf("expected Walk-Forward OOS and Kelly Optimal in Quant Lab tearsheet, got:\n%s", btView)
+	if !strings.Contains(btView, "Walk-Fwd OOS") || !strings.Contains(btView, "Kelly / Exp") {
+		t.Fatalf("expected Walk-Fwd OOS and Kelly / Exp in Quant Lab tearsheet, got:\n%s", btView)
 	}
 
 	sendKeyAndExec(app, "n")
@@ -136,5 +137,62 @@ func TestClientServerBloombergWorkstationFlow(t *testing.T) {
 	sendKeyAndExec(app, "E")
 	if !strings.Contains(app.statusMsg, "Exported") {
 		t.Fatalf("expected export confirmation status, got %q", app.statusMsg)
+	}
+}
+
+func TestRenaissanceWorkspacesAndStrictGeometry(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "tui_ren_test.db"))
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	defer st.Close()
+
+	srv := server.New(st, nil, server.Config{Version: "0.4.0-test", PollInterval: time.Minute})
+	cl := client.NewHandlerClient(srv.Handler(), "test-daemon")
+
+	app := NewAppModel(cl)
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 136, Height: 40})
+	sendKeyAndExec(app, "1") // Load Sample Quant Portfolio
+
+	// Check all 9 tabs at 136x40 and 84x26 for strict lipgloss.Height == height
+	sizes := []struct{ w, h int }{{136, 40}, {84, 26}}
+	for _, sz := range sizes {
+		_, _ = app.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		for tabKey := 1; tabKey <= 9; tabKey++ {
+			sendKeyAndExec(app, string(rune('0'+tabKey)))
+			v := app.View()
+			if gotH := lipgloss.Height(v); gotH != sz.h {
+				t.Fatalf("tab %d at %dx%d: expected lipgloss.Height=%d, got %d", tabKey, sz.w, sz.h, sz.h, gotH)
+			}
+		}
+	}
+
+	// Restore 136x40 and verify 4 Renaissance Quant Lab modes
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 136, Height: 40})
+	sendKeyAndExec(app, "4")
+	for _, expected := range []string{"Alpha & Significance Tearsheet", "Monthly Return Matrix", "2D Parameter Perturbation Surface", "Equal-Weight Multi-Asset Book"} {
+		v := app.View()
+		if !strings.Contains(v, expected) {
+			t.Fatalf("expected %q in Quant Lab mode, got:\n%s", expected, v)
+		}
+		sendKeyAndExec(app, "v")
+	}
+
+	// Verify News <TOP> (6), Desk Mail <MSG> (7), Risk <RSK> (8), Blotter <OMS> (9)
+	sendKeyAndExec(app, "6")
+	if !strings.Contains(app.View(), "Bloomberg <TOP> Ranked Wire") {
+		t.Fatalf("expected Bloomberg <TOP> Ranked Wire in tab 6")
+	}
+	sendKeyAndExec(app, "7")
+	if !strings.Contains(app.View(), "Bloomberg <MSG> Desk Mail") {
+		t.Fatalf("expected Bloomberg <MSG> Desk Mail in tab 7")
+	}
+	sendKeyAndExec(app, "8")
+	if !strings.Contains(app.View(), "Marginal Covariance Risk Attribution") {
+		t.Fatalf("expected Marginal Covariance Risk Attribution in tab 8")
+	}
+	sendKeyAndExec(app, "9")
+	if !strings.Contains(app.View(), "Paper Order Blotter") {
+		t.Fatalf("expected Paper Order Blotter in tab 9")
 	}
 }

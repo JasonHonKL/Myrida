@@ -1,0 +1,3 @@
+# Myrida is a local-first workstation, not a public site.
+User-agent: *
+Disallow: /

@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -16,18 +17,20 @@ import (
 	"github.com/JasonHonKL/Myrida/internal/store"
 )
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 func main() {
 	var (
 		addr        string
 		dbPath      string
+		webDir      string
 		pollSeconds int
 		showVersion bool
 	)
 
 	flag.StringVar(&addr, "addr", "127.0.0.1:7788", "HTTP listen address for myrida-server")
 	flag.StringVar(&dbPath, "db", "", "Path to SQLite database file (default: ~/.config/myrida/myrida.db)")
+	flag.StringVar(&webDir, "web", "web/dist", "Directory containing the built React web terminal (empty disables static hosting)")
 	flag.IntVar(&pollSeconds, "poll", 0, "Background market sync interval in seconds (default: 60)")
 	flag.BoolVar(&showVersion, "version", false, "Print myrida-server version and exit")
 	flag.Parse()
@@ -35,6 +38,14 @@ func main() {
 	if showVersion {
 		fmt.Printf("myrida-server v%s\n", version)
 		return
+	}
+
+	if webDir != "" {
+		if info, err := os.Stat(webDir); err != nil || !info.IsDir() {
+			webDir = ""
+		} else if abs, err := filepath.Abs(webDir); err == nil {
+			webDir = abs
+		}
 	}
 
 	st, err := store.Open(dbPath)
@@ -62,6 +73,7 @@ func main() {
 		Addr:         addr,
 		Version:      version,
 		PollInterval: time.Duration(pollSeconds) * time.Second,
+		WebDir:       webDir,
 	})
 
 	if err := srv.Start(); err != nil {
@@ -69,7 +81,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	log.Printf("myrida-server v%s listening on %s (db: %s)", version, srv.BaseURL(), st.Path())
+	if webDir != "" {
+		log.Printf("myrida-server v%s listening on %s (db: %s, web: %s)", version, srv.BaseURL(), st.Path(), webDir)
+	} else {
+		log.Printf("myrida-server v%s listening on %s (db: %s, web terminal disabled)", version, srv.BaseURL(), st.Path())
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)

@@ -52,11 +52,6 @@ func (m *AppModel) renderDiscoverHeaderCard(outerW int) string {
 	}
 	row1Left := lipgloss.JoinHorizontal(lipgloss.Center, catPills...)
 	row1Right := s.Muted.Render("[h/l] Category   [f] Search Yahoo")
-	gap1 := maxInt(1, innerW-lipgloss.Width(row1Left)-lipgloss.Width(row1Right))
-	row1 := row1Left
-	if lipgloss.Width(row1Left)+lipgloss.Width(row1Right)+1 <= innerW {
-		row1 = row1Left + strings.Repeat(" ", gap1) + row1Right
-	}
 
 	stratName := "Default"
 	if st, ok := m.activeStrategy(); ok {
@@ -76,13 +71,8 @@ func (m *AppModel) renderDiscoverHeaderCard(outerW int) string {
 		scanStatus,
 	)
 	row2Right := s.Muted.Render("[Enter/i] <DES> Quote  •  [b] Backtest  •  [s] Buy  •  [w] ★")
-	gap2 := maxInt(1, innerW-lipgloss.Width(row2Left)-lipgloss.Width(row2Right))
-	row2 := row2Left
-	if lipgloss.Width(row2Left)+lipgloss.Width(row2Right)+1 <= innerW {
-		row2 = row2Left + strings.Repeat(" ", gap2) + row2Right
-	}
 
-	return s.PaneBlurred.Width(outerW - 2).Render(row1 + "\n" + row2)
+	return renderPaneBox(s.PaneBlurred, outerW, 4, joinLR(row1Left, row1Right, innerW)+"\n"+joinLR(row2Left, row2Right, innerW))
 }
 
 func (m *AppModel) renderScreenerTablePane(outerW, outerH int) string {
@@ -118,13 +108,13 @@ func (m *AppModel) renderScreenerTablePane(outerW, outerH int) string {
 		padRight("SIGNAL", 13),
 		padRight("SCORE / VERDICT", 16),
 	)
-	colHdr := s.TableHeader.Width(innerW).Render(strings.Join(hdrParts, " "))
+	colHdr := renderRowLine(s.TableHeader, strings.Join(hdrParts, " "), innerW)
 
 	bodyRows := maxInt(1, innerH-3)
 	if len(rows) == 0 {
 		empty := lipgloss.Place(innerW, bodyRows, lipgloss.Center, lipgloss.Center,
 			s.Muted.Render("No tickers in this filter — press [w] on any ticker to star it, or [f] to search Yahoo Finance."))
-		return s.PaneFocused.Width(outerW - 2).Height(innerH).Render(lipgloss.JoinVertical(lipgloss.Left, topLine, colHdr, empty))
+		return renderPaneBox(s.PaneFocused, outerW, outerH, lipgloss.JoinVertical(lipgloss.Left, topLine, colHdr, empty))
 	}
 
 	if m.discoverCursor < m.discoverScroll {
@@ -146,7 +136,7 @@ func (m *AppModel) renderScreenerTablePane(outerW, outerH int) string {
 	}
 
 	content := lipgloss.JoinVertical(lipgloss.Left, topLine, colHdr, strings.Join(lines[:bodyRows], "\n"))
-	return s.PaneFocused.Width(outerW - 2).Height(innerH).Render(content)
+	return renderPaneBox(s.PaneFocused, outerW, outerH, content)
 }
 
 func (m *AppModel) formatScreenerRow(r quant.ScreenerRow, selected, showTrend, showSharpe bool, width int) string {
@@ -240,7 +230,7 @@ func (m *AppModel) formatScreenerRow(r quant.ScreenerRow, selected, showTrend, s
 	parts = append(parts, sigCell, verdictCell)
 	joined := strings.Join(parts, " ")
 	if selected {
-		return s.RowCursor.Width(width).Render(joined)
+		return renderRowLine(s.RowCursor, joined, width)
 	}
 	return joined
 }
@@ -252,7 +242,7 @@ func (m *AppModel) renderScreenerInspectorPane(outerW, outerH int) string {
 	rows := m.ws.ScreenerRows
 
 	if len(rows) == 0 || m.discoverCursor >= len(rows) {
-		return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(s.Muted.Render("Select a stock to inspect quant signals."))
+		return renderPaneBox(s.PaneBlurred, outerW, outerH, s.Muted.Render("Select a stock to inspect quant signals."))
 	}
 	r := rows[m.discoverCursor]
 
@@ -333,8 +323,6 @@ func (m *AppModel) renderScreenerInspectorPane(outerW, outerH int) string {
 		s.KeyHint.Render("[s]")+" Add to Portfolio      "+s.KeyHint.Render("[w]")+" Watchlist ★",
 	)
 
-	for len(lines) < innerH {
-		lines = append(lines, "")
-	}
-	return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(strings.Join(lines[:innerH], "\n"))
+	_ = innerH
+	return renderPaneBox(s.PaneBlurred, outerW, outerH, strings.Join(lines, "\n"))
 }

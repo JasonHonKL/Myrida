@@ -95,17 +95,16 @@ func (m *AppModel) renderOverviewKPIRow(totalW int) string {
 }
 
 func renderStatCard(outerW int, label, value, subline string, highlight bool, s Styles) string {
-	innerW := maxInt(12, outerW-6)
 	box := s.Card
 	if highlight {
 		box = s.CardFocused
 	}
 	content := strings.Join([]string{
-		s.CardLabel.Render(truncateWidth(label, innerW)),
-		s.CardValue.Render(truncateWidth(value, innerW)),
-		truncateANSIOrPlain(subline, innerW),
+		s.CardLabel.Render(label),
+		s.CardValue.Render(value),
+		subline,
 	}, "\n")
-	return box.Width(outerW - 2).Render(content)
+	return renderPaneBox(box, outerW, 5, content)
 }
 
 func (m *AppModel) renderOverviewChartCard(outerW, outerH int) string {
@@ -148,11 +147,7 @@ func (m *AppModel) renderOverviewChartCard(outerW, outerH int) string {
 		}
 	}
 
-	gap := maxInt(1, innerW-lipgloss.Width(leftHdr)-lipgloss.Width(rightTag))
-	hdr := leftHdr
-	if lipgloss.Width(leftHdr)+lipgloss.Width(rightTag)+1 <= innerW {
-		hdr = leftHdr + strings.Repeat(" ", gap) + rightTag
-	}
+	hdr := joinLR(leftHdr, rightTag, innerW)
 
 	chartBody := renderNetWorthChart(
 		innerW,
@@ -165,7 +160,7 @@ func (m *AppModel) renderOverviewChartCard(outerW, outerH int) string {
 		s,
 	)
 
-	return s.PaneFocused.Width(outerW - 2).Height(innerH).Render(hdr + "\n" + chartBody)
+	return renderPaneBox(s.PaneFocused, outerW, outerH, hdr+"\n"+chartBody)
 }
 
 func (m *AppModel) renderOverviewBottomRow(totalW, outerH int) string {
@@ -220,14 +215,12 @@ func (m *AppModel) renderOverviewAllocationPane(outerW, outerH int) string {
 		line2 = "Leaders: " + strings.Join(chips, "  •  ")
 	}
 
-	line3 := s.Muted.Render("Type [/] or [:] for Bloomberg <GO> Omnibox (e.g. NVDA, TSLA, DEMO, EXPORT)")
-	line4 := s.Muted.Render("Click top tabs with mouse or press 1..5 to switch workspaces")
+	line3 := s.Muted.Render("Workspaces: [6] News <TOP>  •  [7] Mail <MSG>  •  [8] Risk <RSK>  •  [9] Blotter <OMS>")
+	line4 := s.Muted.Render("Bloomberg <GO> Omnibox [/ or :]  •  Click top tabs 1..9 or scroll wheel")
 
 	lines := []string{hdr, line2, line3, line4}
-	for len(lines) < innerH {
-		lines = append(lines, "")
-	}
-	return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(strings.Join(lines[:innerH], "\n"))
+	_ = innerH
+	return renderPaneBox(s.PaneBlurred, outerW, outerH, strings.Join(lines, "\n"))
 }
 
 func (m *AppModel) renderOverviewRiskPane(outerW, outerH int) string {
@@ -250,12 +243,10 @@ func (m *AppModel) renderOverviewRiskPane(outerW, outerH int) string {
 			hdr,
 			s.Muted.Render("Add equity holdings (or press [D] Demo Tour) to compute:"),
 			s.Muted.Render("• 95% Daily VaR & Expected Shortfall (CVaR)"),
-			s.Muted.Render("• Portfolio Beta vs SPY, Sharpe, HHI & Pairwise Correlation"),
+			s.Muted.Render("• Ex-Ante Covariance Attribution & Stress Scenarios [8 Risk]"),
 		}
-		for len(lines) < innerH {
-			lines = append(lines, "")
-		}
-		return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(strings.Join(lines[:innerH], "\n"))
+		_ = innerH
+		return renderPaneBox(s.PaneBlurred, outerW, outerH, strings.Join(lines, "\n"))
 	}
 
 	varStr := domain.FormatMoney(decimal.NewFromFloat(rk.VaR95DailyBase), ccy, m.privacy)
@@ -271,11 +262,8 @@ func (m *AppModel) renderOverviewRiskPane(outerW, outerH int) string {
 			s.Negative.Bold(true).Render(varStr), rk.VaR95DailyPct, cvarStr, rk.CVaR95DailyPct),
 		fmt.Sprintf("Beta vs SPY: %s   •   Vol: %.1f%%   •   Sharpe: %.2f",
 			s.Bold.Render(betaTxt), rk.AnnualVolPct, rk.SharpeRatio),
-		fmt.Sprintf("Top-3 Conc: %.1f%%   •   Eff. Positions: %.1f   •   Avg Corr: %.2f",
-			rk.Top3ConcentrationPct, rk.EffectivePositions, rk.AvgPairwiseCorr),
+		fmt.Sprintf("Top-3 Conc: %.1f%%   •   Eff N: %.1f   •   [8] Full Risk Cockpit",
+			rk.Top3ConcentrationPct, rk.EffectivePositions),
 	}
-	for len(lines) < innerH {
-		lines = append(lines, "")
-	}
-	return s.PaneBlurred.Width(outerW - 2).Height(innerH).Render(strings.Join(lines[:innerH], "\n"))
+	return renderPaneBox(s.PaneBlurred, outerW, outerH, strings.Join(lines, "\n"))
 }

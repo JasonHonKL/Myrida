@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 func main() {
 	var (
@@ -100,10 +101,18 @@ func main() {
 			_ = st.SetSetting(store.SettingPollSeconds, strconv.Itoa(pollSeconds))
 		}
 
+		webDir := ""
+		if info, err := os.Stat("web/dist"); err == nil && info.IsDir() {
+			if abs, err := filepath.Abs("web/dist"); err == nil {
+				webDir = abs
+			}
+		}
+
 		srv := server.New(st, market.NewYahooProvider(nil), server.Config{
 			Addr:         "127.0.0.1:7788",
 			Version:      version,
 			PollInterval: time.Duration(pollSeconds) * time.Second,
+			WebDir:       webDir,
 		})
 		localSrv = srv
 

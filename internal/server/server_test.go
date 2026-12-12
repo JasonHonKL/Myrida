@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +60,31 @@ func TestServerClientRESTWorkflow(t *testing.T) {
 	}
 	if ws.Backtest == nil || ws.Backtest.BarCount < 100 {
 		t.Fatalf("expected NVDA backtest tearsheet, got %+v", ws.Backtest)
+	}
+	if !ws.RiskAnalytics.HasData || len(ws.RiskAnalytics.Contributions) == 0 || len(ws.RiskAnalytics.CorrelationMatrix) == 0 {
+		t.Fatalf("expected risk analytics, got %+v", ws.RiskAnalytics)
+	}
+	if ws.RiskAnalytics.FactorPnL.HasData != (len(ws.RiskAnalytics.FactorPnL.Factors) > 0) {
+		t.Fatalf("inconsistent factor P&L payload: %+v", ws.RiskAnalytics.FactorPnL)
+	}
+	live := srv.liveSnapshot()
+	if live.NetWorth <= 0 || len(live.MarketTape) == 0 || len(live.Positions) == 0 {
+		t.Fatalf("expected live snapshot with positions and tape, got %+v", live)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/export/risk.csv", nil)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("risk CSV status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); !strings.Contains(got, "text/csv") {
+		t.Fatalf("risk CSV content-type = %q", got)
+	}
+	csvBody := rec.Body.String()
+	for _, want := range []string{"Risk Attribution", "Factor Exposure", "Factor P&L Attribution", "Stress Scenarios", "Worst Sessions", "NVDA"} {
+		if !strings.Contains(csvBody, want) {
+			t.Fatalf("risk CSV missing %q", want)
+		}
 	}
 
 	// 3. Save custom DSL strategy over REST
