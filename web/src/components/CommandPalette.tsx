@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import * as api from '../api'
 import { useDebouncedValue } from '../hooks'
+import { ADVANCED_WORKSPACES, ALL_WORKSPACES, ESSENTIAL_WORKSPACES } from '../navigation'
 import { useTerminal } from '../store'
 import type { TickerMatch, ViewKey } from '../types'
 import { Icon, type IconName } from './Icons'
@@ -23,8 +24,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     resetDemo,
     openSymbol,
     openBacktest,
-    notify,
-    setTheme,
+    mode,
+    setMode,
   } = useTerminal()
   const [query, setQuery] = useState('')
   const debounced = useDebouncedValue(query, 180)
@@ -66,27 +67,43 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   }
 
   const commandEntries = useMemo<PaletteEntry[]>(() => {
-    const commands: PaletteEntry[] = [
-      { id: 'nav-overview', label: 'Overview', hint: 'F1 · executive dashboard', icon: 'overview', group: 'Navigate', run: () => navigate('overview') },
-      { id: 'nav-portfolio', label: 'Portfolio', hint: 'F2 · accounts & holdings', icon: 'portfolio', group: 'Navigate', run: () => navigate('portfolio') },
-      { id: 'nav-discover', label: 'Discover screener', hint: 'F3 · quant factor scanner', icon: 'discover', group: 'Navigate', run: () => navigate('discover') },
-      { id: 'nav-quant', label: 'Quant Lab', hint: 'F4 · strategies & backtests', icon: 'quant', group: 'Navigate', run: () => navigate('quant') },
-      { id: 'nav-quote', label: 'Quote <DES>', hint: 'F5 · security deep-dive', icon: 'quote', group: 'Navigate', run: () => navigate('quote') },
-      { id: 'nav-news', label: 'News wire / TOP', hint: 'F6 · live market headlines', icon: 'news', group: 'Navigate', run: () => navigate('news') },
-      { id: 'nav-inbox', label: 'Desk Mail / MSG', hint: 'F7 · generated desk briefs', icon: 'inbox', group: 'Navigate', run: () => navigate('inbox') },
-      { id: 'nav-agent', label: 'Desk Agent', hint: 'F8 · OpenCode research agent', icon: 'bolt', group: 'Navigate', run: () => navigate('agent') },
-      { id: 'nav-risk', label: 'Risk cockpit', hint: 'F9 · attribution, factors, stress', icon: 'shield', group: 'Navigate', run: () => navigate('risk') },
-      { id: 'nav-monitor', label: 'Tiled monitor', hint: 'F10 · saved layouts + live stream', icon: 'monitor', group: 'Navigate', run: () => navigate('monitor') },
+    const navEntry = (item: (typeof ALL_WORKSPACES)[number], group: string): PaletteEntry => ({
+      id: `nav-${item.key}`,
+      label: item.label,
+      hint: mode === 'pro' ? `${item.code} · ${item.hint}` : item.hint,
+      icon: item.icon,
+      group,
+      run: () => navigate(item.key),
+    })
+    const commands: PaletteEntry[] =
+      mode === 'pro'
+        ? ALL_WORKSPACES.map((item) => navEntry(item, 'Workspaces'))
+        : [
+            ...ESSENTIAL_WORKSPACES.map((item) => navEntry(item, 'Core workspaces')),
+            ...ADVANCED_WORKSPACES.map((item) => navEntry(item, 'More workspaces')),
+          ]
+
+    commands.push(
       { id: 'act-refresh', label: 'Refresh market data', hint: 'Pull live quotes + OHLCV', icon: 'refresh', group: 'Actions', run: () => { void refreshAll(); onClose() } },
       { id: 'act-demo', label: 'Load demo desk', hint: 'Seed sample portfolio + history', icon: 'bolt', group: 'Actions', run: () => { void seedDemo().catch(() => undefined); onClose() } },
       { id: 'act-reset', label: 'Reset portfolio', hint: 'Clear all accounts and holdings', icon: 'trash', group: 'Actions', run: () => { void resetDemo().catch(() => undefined); onClose() } },
-      { id: 'act-theme-tokyo', label: 'Theme: Tokyo Night', hint: 'Switch terminal palette', icon: 'palette', group: 'Appearance', run: () => { setTheme('tokyo'); onClose() } },
-      { id: 'act-theme-amber', label: 'Theme: Bloomberg Amber', hint: 'Switch terminal palette', icon: 'palette', group: 'Appearance', run: () => { setTheme('amber'); onClose() } },
-    ]
+      {
+        id: 'act-mode',
+        label: mode === 'pro' ? 'Use Simple mode' : 'Use Pro mode',
+        hint: mode === 'pro' ? 'Hide advanced workspaces and panels' : 'Show every workspace, function key and panel',
+        icon: 'filter',
+        group: 'View',
+        run: () => {
+          setMode(mode === 'pro' ? 'simple' : 'pro')
+          onClose()
+        },
+      },
+    )
+
     const term = query.trim().toLowerCase()
     if (!term) return commands
     return commands.filter((entry) => `${entry.label} ${entry.hint} ${entry.group}`.toLowerCase().includes(term))
-  }, [query, refreshAll, seedDemo, resetDemo, setTheme, setView, onClose])
+  }, [mode, query, refreshAll, seedDemo, resetDemo, setMode, onClose])
 
   const quickTickers = useMemo<TickerMatch[]>(() => {
     if (!data) return []
@@ -101,8 +118,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     data.global_summary.Holdings.forEach((holding) => push(holding.Symbol, holding.Name, 'Holding'))
     Object.values(data.watchlist).forEach((item) => push(item.Symbol, item.Name, 'Watchlist'))
     data.market_tape.forEach((item) => push(item.symbol, item.label, 'Tape'))
-    return out.slice(0, 12)
-  }, [data])
+    return out.slice(0, mode === 'pro' ? 12 : 6)
+  }, [data, mode])
 
   const tickerEntries = useMemo<PaletteEntry[]>(() => {
     const source = query.trim() ? tickers : quickTickers

@@ -1,5 +1,6 @@
 import { useNow } from '../hooks'
 import { clock } from '../format'
+import { workspaceLabel } from '../navigation'
 import { useTerminal } from '../store'
 import type { ViewKey } from '../types'
 
@@ -17,9 +18,10 @@ const VIEW_CODES: Record<ViewKey, string> = {
 }
 
 export function StatusBar() {
-  const { health, serverLabel, latencyMs, lastUpdated, data, syncing, view, streamConnected, live } = useTerminal()
+  const { health, serverLabel, latencyMs, lastUpdated, data, syncing, view, mode, streamConnected, live } = useTerminal()
   const now = useNow(1000)
   const linked = health !== null
+  const pro = mode === 'pro'
   const utc = now.toLocaleTimeString('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
@@ -30,20 +32,21 @@ export function StatusBar() {
   return (
     <footer className="statusbar" aria-label="Terminal status">
       <span className="statusbar-brand">MYRIDA {health ? `v${health.version}` : '—'}</span>
-      <span className="statusbar-view">{VIEW_CODES[view]}</span>
-      <span>SRV {serverLabel}</span>
+      <span className="statusbar-view">{pro ? VIEW_CODES[view] : workspaceLabel(view)}</span>
+      {pro && <span>SRV {serverLabel}</span>}
       <span className={linked ? 'tone-pos' : 'tone-neg'}>{linked ? 'LINK OK' : 'LINK DOWN'}</span>
-      <span className={streamConnected ? 'tone-pos' : 'tone-neg'}>STREAM {streamConnected ? 'LIVE' : 'OFF'}</span>
-      <span>WS {latencyMs === null ? '—' : `${latencyMs}ms`}</span>
+      {pro && <span className={streamConnected ? 'tone-pos' : 'tone-neg'}>STREAM {streamConnected ? 'LIVE' : 'OFF'}</span>}
+      {pro && <span>WS {latencyMs === null ? '—' : `${latencyMs}ms`}</span>}
       <span>SYNC {live?.last_sync_at ? clock(new Date(live.last_sync_at)) : lastUpdated ? clock(lastUpdated) : '—'}</span>
       <span>{data?.refreshing || syncing ? 'SYNCING' : 'LIVE'}</span>
       <span>{data?.global_summary.Holdings.length ?? 0} POS</span>
-      <span>ACCT {data?.scoped_summary.FilterName || 'ALL'}</span>
+      {pro && <span>ACCT {data?.scoped_summary.FilterName || 'ALL'}</span>}
       <span className="statusbar-spacer" />
-      <span>F1–F9 NAV</span>
+      <span>{pro ? 'F1–F10 NAV' : '1–5 NAV'}</span>
       <span>/ GO</span>
       <span>R REFRESH</span>
       <span>⌘K COMMAND</span>
+      {!pro && <span>? HELP</span>}
       <span>{utc} UTC</span>
     </footer>
   )

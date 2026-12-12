@@ -10,24 +10,10 @@ import { TickerTape } from './components/TickerTape'
 import { Toasts } from './components/Toasts'
 import { TopBar } from './components/TopBar'
 import { useTerminal } from './store'
+import { ALL_WORKSPACES, WORKSPACE_BY_KEY, shortcutWorkspaces } from './navigation'
 import type { ViewKey } from './types'
 import { Agent, Discover, Inbox, Monitor, News, Portfolio, QuantLab, Quote, Risk, prefetchView } from './routes'
 import { Overview } from './views/Overview' 
-
-const VIEW_ORDER: ViewKey[] = ['overview', 'portfolio', 'discover', 'quant', 'quote', 'news', 'inbox', 'agent', 'risk', 'monitor']
-
-const VIEW_TITLES: Record<ViewKey, string> = {
-  overview: 'Overview',
-  portfolio: 'Portfolio',
-  discover: 'Discover',
-  quant: 'Quant Lab',
-  quote: 'Quote DES',
-  news: 'News TOP',
-  inbox: 'Desk Mail',
-  agent: 'Desk Agent',
-  risk: 'Risk Cockpit',
-  monitor: 'Tiled Monitor',
-}
 
 class WorkspaceBoundary extends Component<{ children: ReactNode; resetKey: string }, { error: Error | null }> {
   state = { error: null as Error | null }
@@ -113,6 +99,7 @@ export default function App() {
     softError,
     view,
     setView,
+    mode,
     refreshAll,
     reload,
     retryConnection,
@@ -122,7 +109,7 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false)
 
   useEffect(() => {
-    document.title = `MYRIDA · ${VIEW_TITLES[view]}`
+    document.title = `MYRIDA · ${WORKSPACE_BY_KEY[view].label}`
   }, [view])
 
   useEffect(() => {
@@ -155,16 +142,20 @@ export default function App() {
         void refreshAll()
       } else if (/^[0-9]$/.test(event.key) || /^F(10|[1-9])$/.test(event.key)) {
         event.preventDefault()
-        const slot = event.key === '0' || event.key === 'F10' ? 10 : event.key.startsWith('F') ? Number(event.key.slice(1)) : Number(event.key)
-        const nextView = VIEW_ORDER[slot - 1]
-        prefetchView(nextView)
-        setView(nextView)
+        // Numbers follow the visible essentials order; function keys keep
+        // their global workspace mapping so muscle memory still works.
+        const next = event.key.startsWith('F')
+          ? ALL_WORKSPACES.find((workspace) => workspace.code === event.key)
+          : shortcutWorkspaces(mode)[Number(event.key) === 0 ? 9 : Number(event.key) - 1]
+        if (!next) return
+        prefetchView(next.key)
+        setView(next.key)
         ;(document.activeElement as HTMLElement | null)?.blur()
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [refreshAll, setView])
+  }, [mode, refreshAll, setView])
 
   if (!online) {
     return (

@@ -9,7 +9,8 @@ A local-first, **Client–Server Bloomberg-Style Personal Portfolio & Quant Stra
 The TUI is no longer the only surface. `web/` contains a full browser terminal with the pieces the TUI was missing: a ranked **TOP news wire**, **DESK MAIL / MSG**, smoother charts, mouse-first tables, and keyboard-fast navigation.
 
 - **Stack**: React 19, TypeScript, Vite, hand-built SVG charts (no chart dependency), CSS-variable themes.
-- **Workspaces**: Overview, Portfolio, Discover, Quant Lab, Quote `<DES>`, **News TOP**, **Desk Mail MSG**.
+- **Simple by default**: five essential workspaces — Overview, Portfolio, Discover, Quote and Risk — with an essentials-first Overview and a **Get started** checklist. A one-click **Pro** toggle in the top bar reveals Quant Lab, News, Mail, Agent, Monitor, function keys and the full analytics stack. The choice persists locally.
+- **Workspaces**: Overview, Portfolio, Discover, Quant Lab, Quote `<DES>`, **News TOP**, **Desk Mail MSG**, Agent, Risk and Monitor.
 - **News**: server-side aggregation from **CNBC, MarketWatch, Google News** with quality filtering, ticker tagging, caching, and a `TOP` ranking by source quality + recency.
 - **Desk Mail**: generated live from the book, risk engine, strategy signals and wire — plus local compose drafts. It is not a real SMTP client and never sends mail.
 - **Smoothness**: 45s silent workspace sync, stale-frame-safe rendering, ticker tape, command palette, optimistic actions, toasts, responsive tablet/mobile bottom nav.
@@ -42,7 +43,7 @@ cd web && npm run dev
 
 The daemon serves the built SPA at `/` when `--web` points at `web/dist`; API routes stay under `/api/v1/*`. CORS is enabled for local dev tooling. The TUI and web client share the same SQLite database and REST API.
 
-**Keyboard**: `1`–`7` switch workspaces, `/` or `⌘K` opens `<GO>`, `R` refreshes, `⌘↵` in the palette opens a backtest instead of `<DES>`, and `!` arms a price alert in the TUI Quote workspace.
+**Keyboard**: in Simple mode `1`–`5` switch the essential workspaces; in Pro mode `1`–`9` and `0` match `F1`–`F10`. `/` or `⌘K` opens `<GO>`, `R` refreshes, `⌘↵` in the palette opens a backtest instead of `<DES>`, and `!` arms a price alert in the TUI Quote workspace.
 
 **Live stream**: `GET /api/v1/stream` emits `snapshot`, `tick` and `alert` SSE events with tape, positions, net worth and day P&L; it is intentionally excluded from gzip.
 

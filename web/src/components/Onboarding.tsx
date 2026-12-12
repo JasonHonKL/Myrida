@@ -70,34 +70,23 @@ export function Onboarding() {
   }
 
   return (
-    <Modal open onClose={skip} title="WELCOME TO MYRIDA" subtitle="First-run launchpad · your database is empty" size="lg" className="onboarding-modal">
+    <Modal open onClose={skip} title="WELCOME TO MYRIDA" subtitle="Start with the demo, or connect your own account" size="lg" className="onboarding-modal">
       <div className="onboarding-hero">
         <div>
-          <span className="eyebrow">CLIENT–SERVER TERMINAL</span>
-          <h3>One workspace for portfolio, risk, quant research and the wire.</h3>
+          <h3>See the whole desk working in one click.</h3>
           <p>
-            The web terminal talks directly to <code>myrida-server</code> over REST. Nothing leaves your machine. Pick a
-            starting point:
+            Myrida is local-first. The demo loads a complete book and a year of market history so every chart and risk
+            metric is live immediately. Prefer your own data? Add an account instead.
           </p>
-        </div>
-        <div className="onboarding-stats">
-          <span><b>4</b>ACCOUNTS</span>
-          <span><b>6</b>HOLDINGS</span>
-          <span><b>1Y</b>HISTORY</span>
         </div>
       </div>
 
-      <div className="launch-grid">
+      <div className="launch-grid two">
         <article className="launch-card featured">
           <span className="launch-icon"><Icon name="bolt" size={20} /></span>
           <div className="launch-copy">
-            <h4>Instant tour · demo desk</h4>
-            <p>IBKR Pro, Fidelity, Chase and HSBC HKD with NVDA, VOO, MSFT, GLD, AAPL and QQQ, plus 1Y OHLCV history.</p>
-            <ul>
-              <li>Every KPI, chart and backtest immediately interactive</li>
-              <li>Live Yahoo Finance sync replaces seeded prices</li>
-              <li>Reset the desk anytime from <code>/reset</code></li>
-            </ul>
+            <h4>Load the demo desk</h4>
+            <p>Four accounts and six positions with a year of history. Reset it anytime from the command palette.</p>
           </div>
           <button type="button" className="button primary block" onClick={() => void loadDemo()} disabled={busy !== null}>
             {busy === 'demo' ? <Icon name="refresh" size={15} className="spin" /> : <Icon name="play" size={15} />}
@@ -108,8 +97,8 @@ export function Onboarding() {
         <article className="launch-card">
           <span className="launch-icon"><Icon name="portfolio" size={20} /></span>
           <div className="launch-copy">
-            <h4>Guided setup</h4>
-            <p>Start clean with your own broker or bank account. Add holdings and cash after.</p>
+            <h4>Use my own account</h4>
+            <p>Add a broker or bank account now, then add cash and positions at your own pace.</p>
             {!showForm ? (
               <button type="button" className="button block" onClick={() => setShowForm(true)}>
                 <Icon name="plus" size={15} /> Add first account
@@ -156,36 +145,25 @@ export function Onboarding() {
             )}
           </div>
         </article>
-
-        <article className="launch-card">
-          <span className="launch-icon"><Icon name="activity" size={20} /></span>
-          <div className="launch-copy">
-            <h4>Market terminal first</h4>
-            <p>Jump straight into the screener, <code>&lt;DES&gt;</code> candlesticks and the live news wire. No portfolio needed.</p>
-            <ul>
-              <li>34 curated equities &amp; ETFs</li>
-              <li>Live market pulse tape</li>
-              <li>Screener warms OHLCV in the background</li>
-            </ul>
-            <button
-              type="button"
-              className="button block"
-              onClick={() => {
-                setView('discover')
-                skip()
-                notify('Market terminal ready — screener warming up', 'info')
-                reload()
-              }}
-            >
-              <Icon name="discover" size={15} /> Explore markets
-            </button>
-          </div>
-        </article>
       </div>
 
       <div className="onboarding-foot">
-        <span><Icon name="shield" size={14} /> Local-first · SQLite · no account, no cloud</span>
-        <button type="button" className="text-button" onClick={skip}>Skip for now</button>
+        <span><Icon name="shield" size={14} /> Local SQLite · nothing leaves this machine</span>
+        <div className="onboarding-foot-actions">
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => {
+              setView('discover')
+              skip()
+              notify('Market terminal ready — no portfolio needed', 'info')
+              reload()
+            }}
+          >
+            Explore markets first <Icon name="arrow-up-right" size={12} />
+          </button>
+          <button type="button" className="text-button" onClick={skip}>Skip for now</button>
+        </div>
       </div>
     </Modal>
   )

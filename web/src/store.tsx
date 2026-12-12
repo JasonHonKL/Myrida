@@ -11,6 +11,7 @@ import {
 } from 'react'
 import * as api from './api'
 import { money, num } from './format'
+import type { WorkspaceMode } from './navigation'
 import type {
   HealthResponse,
   LiveSnapshot,
@@ -72,6 +73,8 @@ interface TerminalContextValue {
   // chrome
   theme: string
   setTheme: (theme: string) => void
+  mode: WorkspaceMode
+  setMode: (mode: WorkspaceMode) => void
   toasts: Toast[]
   notify: (message: string, tone?: ToastTone) => void
   dismissToast: (id: number) => void
@@ -200,6 +203,39 @@ function readTheme(): string {
   }
 }
 
+function readMode(): WorkspaceMode {
+  try {
+    return localStorage.getItem('myrida.web.mode') === 'pro' ? 'pro' : 'simple'
+  } catch {
+    return 'simple'
+  }
+}
+
+// Go marshals nil slices as null. Normalize the dashboard payload once so
+// empty-book first runs never crash on a null holdings/accounts list.
+function normalizeWorkspace(response: WorkspaceResponse): WorkspaceResponse {
+  const normalizeSummary = (summary: WorkspaceResponse['global_summary']) => ({
+    ...summary,
+    Accounts: summary?.Accounts ?? [],
+    Holdings: summary?.Holdings ?? [],
+  })
+  return {
+    ...response,
+    accounts: response.accounts ?? [],
+    holdings: response.holdings ?? [],
+    market_tape: response.market_tape ?? [],
+    watchlist: response.watchlist ?? {},
+    strategies: response.strategies ?? [],
+    price_alerts: response.price_alerts ?? [],
+    screener_rows: response.screener_rows ?? [],
+    holding_sparklines: response.holding_sparklines ?? {},
+    global_summary: normalizeSummary(response.global_summary),
+    scoped_summary: normalizeSummary(response.scoped_summary),
+    global_history: { ...response.global_history, Points: response.global_history?.Points ?? [] },
+    scoped_history: { ...response.scoped_history, Points: response.scoped_history?.Points ?? [] },
+  }
+}
+
 function resetScroll(): void {
   if (typeof window === 'undefined') return
   const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
@@ -236,6 +272,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const [newsTick, setNewsTick] = useState(0)
 
   const [theme, setThemeState] = useState(readTheme)
+  const [mode, setModeState] = useState<WorkspaceMode>(readMode)
   const [toasts, setToasts] = useState<Toast[]>([])
 
   const dataRef = useRef<WorkspaceResponse | null>(null)
@@ -440,7 +477,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
             if (cancelled) return
             setLatencyMs(Math.round(performance.now() - startedAt))
             startTransition(() => {
-              setData(response)
+              setData(normalizeWorkspace(response))
               setError(null)
               setSoftError(null)
               setLastUpdated(new Date())
@@ -632,6 +669,15 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  const setMode = useCallback((next: WorkspaceMode) => {
+    setModeState(next)
+    try {
+      localStorage.setItem('myrida.web.mode', next)
+    } catch {
+      /* storage unavailable */
+    }
+  }, [])
+
   const refreshNews = useCallback(() => setNewsTick((value) => value + 1), [])
 
   const value = useMemo<TerminalContextValue>(
@@ -672,6 +718,8 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       refreshNews,
       theme,
       setTheme,
+      mode,
+      setMode,
       toasts,
       notify,
       dismissToast,
@@ -711,6 +759,8 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       refreshNews,
       theme,
       setTheme,
+      mode,
+      setMode,
       toasts,
       notify,
       dismissToast,

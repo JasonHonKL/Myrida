@@ -57,6 +57,7 @@ export function Kpi({
   icon,
   hint,
   compact = false,
+  className = '',
 }: {
   label: string
   value: ReactNode
@@ -65,9 +66,10 @@ export function Kpi({
   icon?: IconName
   hint?: string
   compact?: boolean
+  className?: string
 }) {
   return (
-    <div className={`kpi ${compact ? 'kpi-compact' : ''}`.trim()} title={hint}>
+    <div className={`kpi ${compact ? 'kpi-compact' : ''} ${className}`.trim()} title={hint}>
       <div className="kpi-label">
         {icon && <Icon name={icon} size={13} />}
         <span>{label}</span>

@@ -25,6 +25,8 @@ export function TopBar({
     serverLabel,
     theme,
     setTheme,
+    mode,
+    setMode,
     refreshAll,
     checkingConnection,
   } = useTerminal()
@@ -72,6 +74,24 @@ export function TopBar({
       </div>
 
       <div className="topbar-actions">
+        <div className="mode-switch" role="group" aria-label="Workspace mode">
+          <button
+            type="button"
+            className={mode === 'simple' ? 'active' : ''}
+            onClick={() => setMode('simple')}
+            title="Essentials: five workspaces and a cleaner Overview"
+          >
+            Simple
+          </button>
+          <button
+            type="button"
+            className={mode === 'pro' ? 'active' : ''}
+            onClick={() => setMode('pro')}
+            title="Full desk: every workspace, function key and advanced panel"
+          >
+            Pro
+          </button>
+        </div>
         <label className="theme-select" title="Terminal theme">
           <Icon name="palette" size={15} />
           <select value={theme} onChange={(event) => setTheme(event.target.value)} aria-label="Theme">
@@ -100,9 +120,11 @@ export function TopBar({
         </span>
       </div>
 
-      <span className="topbar-sync-note" aria-hidden="true">
-        {relativeTime(lastUpdated?.toISOString(), now.getTime())}
-      </span>
+      {mode === 'pro' && (
+        <span className="topbar-sync-note" aria-hidden="true">
+          {relativeTime(lastUpdated?.toISOString(), now.getTime())}
+        </span>
+      )}
     </header>
   )
 }
